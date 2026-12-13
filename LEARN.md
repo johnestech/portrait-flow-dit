@@ -136,3 +136,14 @@ Once your Stage 1 and Stage 2 checkpoints are on Drive, these short experiments 
 3. **ODE Step Count & Solver Test**: Compare `euler` vs. `heun` at `12`, `20`, and `28` steps. Straight flow paths hold together far lower than 50-step DDIM ever could.
 4. **Resolution Shift Check**: In `src/sampler.py`, try `resolution_shift = 1.0` vs. `2.0` at `512px`—observe how `shift = 2.0` improves global composition coherence at higher resolution.
 5. **SLERP Morphing**: Morph between two contrasting prompts (e.g., studio elderly portrait -> outdoor candid youth portrait) and inspect how smoothly lighting, pose, and hair transition in the 16-channel latent space.
+
+---
+
+## 9. Empirical Takeaways from Our Colab A100 Run
+
+Training the full 162M model end-to-end on 110k portraits surfaced four concrete behaviors worth understanding when designing your next generative model:
+
+1. **REPA helps velocity prediction instead of fighting it.** A common fear with auxiliary losses is that they hurt the main generative objective. In our matched 15-epoch ablation, Layer-4 DINOv2 alignment cut 500-sample `FD-DINOv2` by ~20% at every checkpoint (`1981.5` vs `2571.3` at Ep 3; `900.6` at Ep 9 beating Flow-only's `902.6` at Ep 15 — a >1.67x speedup), boosted SigLIP-2 alignment (`0.1468` vs `0.1405`), *and* finished with slightly lower held-out `val_flow_mse` (`0.5368` vs `0.5433`). Early transformer blocks learn facial semantics much faster when given a clean representation target.
+2. **HASTE annealing squeezes out final generative sharpness.** During Stage 1 Epochs 60–70, linearly ramping `repa_weight` from `0.5 -> 0.0` pushed training `fm_loss` below `0.50` (`0.4987`) and drove `val_flow_mse` to its Stage 1 minimum (`0.5213`) while Layer 4 kept >0.81 cosine alignment without catastrophic forgetting.
+3. **2D Axial RoPE resolution transfer is nearly instant.** Switching from 256 tokens (`256px`) to 1,024 tokens (`512px`) with coordinates scaled to the same `[0, 16)` spatial span let Stage 2 beat Stage 1's 70-epoch inline `FD-DINOv2` (`863.35`) within just 3 epochs (`843.38`). Across all 4,000 held-out portraits, those 18 fine-tuning epochs cut FID by over 31% (`27.56 -> 19.00` on real FFHQ; `28.95 -> 19.43` on SFHQ-T2I) and `FD-DINOv2` by up to 30.8% (`206.36 -> 142.88`).
+4. **Why inline FD-DINOv2 (~830) differs from full 4,000-image FD-DINOv2 (`204.5 / 142.9`).** Fréchet Distance compares two $768 \times 768$ covariance matrices. When you estimate a 768-D covariance from only $N = 128$ images per split (inline 256-sample eval), rank deficiency adds a large, deterministic positive bias (~600 points). Using $N = 250$/split (ablation) reduces the bias, and $N = 2,000$/split (final benchmark) removes it. The takeaway: small-sample inline FD is reliable for tracking monotonic progress and selecting `best_ema.pt`, but always run $N \ge 2,000$ per split before reporting final numbers.

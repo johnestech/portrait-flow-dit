@@ -1,0 +1,141 @@
+{
+  "hardware": "1x NVIDIA A100-SXM4-40GB (Google Colab Pro)",
+  "dataset": {
+    "train_total": 110000,
+    "train_ffhq": 68000,
+    "train_sfhq_flux1": 42000,
+    "val_ffhq": 2000,
+    "val_sfhq_flux1": 2000
+  },
+  "wall_clock_hours": {
+    "hybrid_cache_110k_256_and_512": 1.13,
+    "stage1_256px_70ep_repa": 6.34,
+    "stage2_512px_18ep": 4.68,
+    "ablation_no_repa_15ep": 1.35,
+    "eval_4000x2_and_visuals": 0.89
+  },
+  "benchmarks_4000_heun28_apg5": {
+    "stage1_256": {
+      "checkpoint": "dit_b2_stage1_256/best_ema.pt",
+      "resolution": 256,
+      "val_ffhq": {
+        "num_samples": 2000,
+        "fid": 27.56,
+        "fd_dinov2": 253.48,
+        "siglip2_score": 0.146
+      },
+      "val_sfhq": {
+        "num_samples": 2000,
+        "fid": 28.95,
+        "fd_dinov2": 206.36,
+        "siglip2_score": 0.154
+      }
+    },
+    "stage2_512": {
+      "checkpoint": "dit_b2_stage2_512/best_ema.pt",
+      "resolution": 512,
+      "val_ffhq": {
+        "num_samples": 2000,
+        "fid": 19.0,
+        "fd_dinov2": 204.53,
+        "siglip2_score": 0.143
+      },
+      "val_sfhq": {
+        "num_samples": 2000,
+        "fid": 19.43,
+        "fd_dinov2": 142.88,
+        "siglip2_score": 0.152
+      }
+    }
+  },
+  "ablation_500_256px": {
+    "epochs": [
+      3,
+      6,
+      9,
+      12,
+      15
+    ],
+    "steps": [
+      2577,
+      5154,
+      7731,
+      10308,
+      12885
+    ],
+    "repa": {
+      "fd_dinov2": [
+        1981.52,
+        1189.29,
+        900.64,
+        789.82,
+        726.23
+      ],
+      "fd_dinov2_ffhq": [
+        1779.04,
+        1171.73,
+        918.83,
+        822.55,
+        760.76
+      ],
+      "fd_dinov2_sfhq": [
+        2184.0,
+        1206.86,
+        882.46,
+        757.08,
+        691.71
+      ],
+      "siglip2_score": [
+        0.106,
+        0.1286,
+        0.1379,
+        0.1444,
+        0.1468
+      ],
+      "val_flow_mse": [
+        0.6631,
+        0.588,
+        0.5557,
+        0.5431,
+        0.5368
+      ]
+    },
+    "no_repa": {
+      "fd_dinov2": [
+        2571.26,
+        1549.24,
+        1138.17,
+        964.44,
+        902.61
+      ],
+      "fd_dinov2_ffhq": [
+        2292.93,
+        1359.29,
+        1122.05,
+        1006.0,
+        940.18
+      ],
+      "fd_dinov2_sfhq": [
+        2849.59,
+        1739.19,
+        1154.29,
+        922.88,
+        865.04
+      ],
+      "siglip2_score": [
+        0.0793,
+        0.1132,
+        0.1272,
+        0.1364,
+        0.1405
+      ],
+      "val_flow_mse": [
+        0.6623,
+        0.5899,
+        0.5601,
+        0.5477,
+        0.5433
+      ]
+    }
+  }
+}
