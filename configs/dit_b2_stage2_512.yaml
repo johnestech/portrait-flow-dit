@@ -1,0 +1,60 @@
+model:
+  in_channels: 16
+  patch_size: 2
+  hidden_dim: 768
+  depth: 12
+  num_heads: 12
+  mlp_hidden_dim: 2048
+  t5_dim: 1024
+  siglip_dim: 768
+  base_grid: 16
+  rope_theta: 10000.0
+
+flow:
+  logit_mean: 0.0
+  logit_std: 1.0
+  resolution_shift: 2.0
+  t_eps: 0.0001
+
+repa:
+  enabled: false
+  layer_idx: 4
+  projector_hidden_dim: 2048
+  target_dim: 768
+  weight: 0.0
+  anneal_start_frac: 0.85
+
+data:
+  drive_root: /content/drive/MyDrive/portrait_flow_dit
+  local_cache_dir: /content/cache/shards
+  stage_shards_to_local: true
+  shard_size: 2048
+  cfg_drop_prob: 0.10
+  num_workers: 4
+
+train:
+  run_name: dit_b2_stage2_512
+  stage: 2
+  resolution: 512
+  epochs: 18
+  batch_size: 32
+  grad_accum_steps: 4
+  lr: 0.0001
+  min_lr: 0.00001
+  warmup_steps: 500
+  weight_decay: 0.01
+  betas: [0.9, 0.95]
+  max_grad_norm: 1.0
+  ema_decay: 0.9995
+  ema_warmup_steps: 500
+  seed: 42
+  use_bf16: true
+  use_compile: true
+  save_every_epochs: 5
+  keep_last_checkpoints: 2
+  grid_every_epochs: 3
+  eval_every_epochs: 3
+  eval_num_samples: 256
+  ablation_eval_epochs: []
+  ablation_eval_samples: 0
+  init_from_ema_path: /content/drive/MyDrive/portrait_flow_dit/checkpoints/dit_b2_stage1_256/stage1_ema.pt

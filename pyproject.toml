@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "portrait-flow-dit"
+version = "0.1.0"
+description = "From-scratch PyTorch DiT-B/2 portrait generator trained with Rectified Flow, REPA (DINOv2), 16-ch FLUX VAE, and dual non-OpenAI text encoders."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.2.0",
+    "diffusers>=0.32.0",
+    "transformers>=4.49.0",
+    "accelerate>=1.0.0",
+    "datasets>=3.0.0",
+    "kagglehub>=0.3.0",
+    "safetensors>=0.4.5",
+    "pyyaml>=6.0",
+    "numpy>=1.26.0",
+    "scipy>=1.11.0",
+    "pillow>=10.0.0",
+    "tqdm>=4.66.0",
+    "gradio>=5.0.0",
+    "opencv-python-headless>=4.9.0",
+    "matplotlib>=3.8.0",
+    "pandas>=2.1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "gpu: integration tests requiring a CUDA GPU and Hugging Face model downloads",
+]
