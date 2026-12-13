@@ -135,7 +135,7 @@ def test_atomic_checkpoint_pruning_and_exact_resume(tmp_path: Path):
     rolling = sorted(p.name for p in ckpt_dir.glob("epoch_*.pt"))
     assert rolling == ["epoch_0010.pt", "epoch_0015.pt"]
     latest = load_latest_checkpoint(ckpt_dir)
-    assert latest is not None and latest.name == "latest.pt"
+    assert latest is not None and latest.name == "epoch_0015.pt"
 
     restored = torch.load(latest, map_location="cpu", weights_only=False)
     m2 = PortraitDiT(cfg.model)

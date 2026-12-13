@@ -286,6 +286,7 @@ def main() -> None:
     parser.add_argument("--solver", type=str, default="heun", choices=["euler", "heun"])
     parser.add_argument("--guidance-mode", type=str, default="apg", choices=["apg", "cfg"])
     parser.add_argument("--guidance-scale", type=float, default=5.0)
+    parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--eval-image-dir", type=str, default=None)
     parser.add_argument("--prompts-json", type=str, default=None)
     parser.add_argument("--ref-stats-npz", type=str, default=None)
@@ -294,7 +295,9 @@ def main() -> None:
     if args.eval_image_dir:
         if not args.prompts_json or not args.ref_stats_npz:
             raise ValueError("--prompts-json and --ref-stats-npz are required with --eval-image-dir")
-        out = evaluate_image_dir(args.eval_image_dir, args.prompts_json, args.ref_stats_npz)
+        out = evaluate_image_dir(
+            args.eval_image_dir, args.prompts_json, args.ref_stats_npz, batch_size=args.batch_size
+        )
         print(json.dumps(out, indent=2))
     elif args.ckpt:
         evaluate_checkpoint(
@@ -307,6 +310,7 @@ def main() -> None:
             solver=args.solver,
             guidance_mode=args.guidance_mode,
             guidance_scale=args.guidance_scale,
+            batch_size=args.batch_size,
         )
     else:
         raise ValueError("Provide either --ckpt or --eval-image-dir")

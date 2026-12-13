@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Iterator
 import numpy as np
@@ -39,6 +40,17 @@ class ShardedLatentDataset(IterableDataset):
 
     def __len__(self) -> int:
         if self._length is None:
+            manifest_path = self.shard_dir / "manifest.json"
+            if manifest_path.exists():
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    key = f"stage{self.stage}_samples"
+                    val = manifest.get(key) or manifest.get("total_train_samples")
+                    if isinstance(val, int) and val > 0:
+                        self._length = val
+                        return self._length
+                except (ValueError, OSError):
+                    pass
             total = 0
             for path in self.shard_paths:
                 shard = torch.load(path, map_location="cpu", weights_only=False)

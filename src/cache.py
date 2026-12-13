@@ -108,7 +108,7 @@ def _pil_batch_to_imagenet_norm(images: list[Image.Image], size: int) -> torch.T
 def _load_inception_extractor(device: torch.device):
     from torchvision.models import Inception_V3_Weights, inception_v3
 
-    model = inception_v3(weights=Inception_V3_Weights.IMAGENET1K_V1, transform_input=False)
+    model = inception_v3(weights=Inception_V3_Weights.IMAGENET1K_V1, transform_input=True)
     model.fc = torch.nn.Identity()
     model.aux_logits = False
     model.AuxLogits = None
@@ -149,42 +149,48 @@ def _iter_hybrid_records(
     sfhq_df: pd.DataFrame,
     sfhq_image_dir: Path,
     seed: int = 42,
-) -> Iterable[tuple[Image.Image, str, str]]:
-    """Yield deterministically interleaved (PIL image, prompt, source) records."""
+) -> list[tuple[str, int]]:
+    """Return deterministic interleaved (source, local_index) schedule without loading images upfront."""
     order: list[tuple[str, int]] = [("ffhq", i) for i in ffhq_indices] + [
         ("sfhq", i) for i in range(len(sfhq_df))
     ]
     rng = np.random.default_rng(seed)
     perm = rng.permutation(len(order))
+    return [order[int(p_idx)] for p_idx in perm]
 
-    for p_idx in perm:
-        src, idx = order[int(p_idx)]
-        if src == "ffhq":
-            row = ffhq_ds[idx]
-            img = row["image"]
-            prompt = str(row["text"]).strip()
-            yield img, prompt, "ffhq"
-        else:
-            row = sfhq_df.iloc[idx]
-            img_path = sfhq_image_dir / str(row["image_filename"])
-            with Image.open(img_path) as im:
-                img = im.convert("RGB")
-            prompt = str(row["text_prompt"]).strip()
-            yield img, prompt, "sfhq"
+
+def _load_single_record(
+    src: str,
+    idx: int,
+    ffhq_ds,
+    sfhq_df: pd.DataFrame,
+    sfhq_image_dir: Path,
+) -> tuple[Image.Image, str, str]:
+    if src == "ffhq":
+        row = ffhq_ds[idx]
+        return row["image"], str(row["text"]).strip(), "ffhq"
+    row = sfhq_df.iloc[idx]
+    img_path = sfhq_image_dir / str(row["image_filename"])
+    with Image.open(img_path) as im:
+        img = im.convert("RGB")
+    return img, str(row["text_prompt"]).strip(), "sfhq"
 
 
 @torch.no_grad()
 def _compute_and_save_val_stats(
-    val_records: list[tuple[Image.Image, str, str]],
+    val_index_schedule: list[tuple[str, int]],
+    ffhq_ds,
+    sfhq_val_df: pd.DataFrame,
+    sfhq_img_dir: Path,
     vae: FluxVAEWrapper,
     dino,
     inception,
     val_dir: Path,
     device: torch.device,
     dtype: torch.dtype,
-    batch_size: int = 64,
+    batch_size: int = 32,
 ) -> None:
-    """Persist Drive-resident val_stats/ (reference FID/FD-DINOv2 stats + val latents)."""
+    """Persist Drive-resident val_stats/ (reference FID/FD-DINOv2 stats + val latents) by streaming."""
     val_dir.mkdir(parents=True, exist_ok=True)
     meta_path = val_dir / "val_metadata.json"
     if (
@@ -198,14 +204,19 @@ def _compute_and_save_val_stats(
 
     latents_256 = []
     latents_512_sub = []
+    sub512_counts = {"ffhq": 0, "sfhq": 0}
     metadata = []
     feats = {
         "ffhq": {"inc": [], "dino": []},
         "sfhq": {"inc": [], "dino": []},
     }
 
-    for start in tqdm(range(0, len(val_records), batch_size), desc="Encoding validation set"):
-        chunk = val_records[start : start + batch_size]
+    for start in tqdm(range(0, len(val_index_schedule), batch_size), desc="Encoding validation set"):
+        chunk_idx = val_index_schedule[start : start + batch_size]
+        chunk = [
+            _load_single_record(src, idx, ffhq_ds, sfhq_val_df, sfhq_img_dir)
+            for src, idx in chunk_idx
+        ]
         imgs = [c[0] for c in chunk]
         prompts = [c[1] for c in chunk]
         sources = [c[2] for c in chunk]
@@ -214,8 +225,14 @@ def _compute_and_save_val_stats(
         z256 = vae.encode(x256, sample_posterior=False).cpu().to(torch.float16)
         latents_256.append(z256)
 
-        if start < 512:
-            x512 = _pil_batch_to_tensor(imgs, 512)
+        # Keep a balanced 512px validation subset (up to 256 FFHQ + 256 SFHQ).
+        want_512 = []
+        for i, src in enumerate(sources):
+            if sub512_counts[src] < 256:
+                want_512.append(i)
+                sub512_counts[src] += 1
+        if want_512:
+            x512 = _pil_batch_to_tensor([imgs[i] for i in want_512], 512)
             z512 = vae.encode(x512, sample_posterior=False).cpu().to(torch.float16)
             latents_512_sub.append(z512)
 
@@ -294,26 +311,33 @@ def build_hybrid_cache(
     dino = _load_dinov2(cfg.data.dinov2_repo, device=device, dtype=dtype)
     inception = _load_inception_extractor(device=device)
 
-    # 1. Build persistent validation stats on Drive first.
-    val_records: list[tuple[Image.Image, str, str]] = []
-    for idx in ffhq_val_idx:
-        row = ffhq_ds[idx]
-        val_records.append((row["image"], str(row["text"]).strip(), "ffhq"))
-    for i in range(len(sfhq_val_df)):
-        row = sfhq_val_df.iloc[i]
-        with Image.open(sfhq_img_dir / str(row["image_filename"])) as im:
-            val_records.append((im.convert("RGB"), str(row["text_prompt"]).strip(), "sfhq"))
-
+    # 1. Build persistent validation stats on Drive first (streamed to avoid holding 4k PIL images in RAM).
+    val_schedule: list[tuple[str, int]] = [("ffhq", idx) for idx in ffhq_val_idx] + [
+        ("sfhq", i) for i in range(len(sfhq_val_df))
+    ]
     _compute_and_save_val_stats(
-        val_records, vae, dino, inception, val_dir, device=device, dtype=dtype, batch_size=encode_batch_size
+        val_schedule,
+        ffhq_ds,
+        sfhq_val_df,
+        sfhq_img_dir,
+        vae,
+        dino,
+        inception,
+        val_dir,
+        device=device,
+        dtype=dtype,
+        batch_size=min(encode_batch_size, 32),
     )
     del inception
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # 2. Stream interleaved training pairs into fixed-size shards.
+    # 2. Stream interleaved training pairs into fixed-size shards (skipping image I/O on completed shards).
     shard_size = cfg.data.shard_size
-    total_train = len(ffhq_train_idx) + len(sfhq_train_df)
+    train_schedule = _iter_hybrid_records(
+        ffhq_ds, ffhq_train_idx, sfhq_train_df, sfhq_img_dir, seed=cfg.train.seed
+    )
+    total_train = len(train_schedule)
     expected_shards = (total_train + shard_size - 1) // shard_size
 
     completed_s1 = set(manifest.get("completed_stage1", []))
@@ -325,9 +349,6 @@ def build_hybrid_cache(
         print(f"All {expected_shards} shards already cached in {shard_dir}; nothing to do.")
         return shard_dir
 
-    record_iter = _iter_hybrid_records(
-        ffhq_ds, ffhq_train_idx, sfhq_train_df, sfhq_img_dir, seed=cfg.train.seed
-    )
     pbar = tqdm(total=total_train, desc="Caching hybrid portraits")
 
     for shard_idx in range(expected_shards):
@@ -336,24 +357,22 @@ def build_hybrid_cache(
         write_s1 = (1 in stages) and not (shard_idx in completed_s1 and s1_path.exists())
         write_s2 = (2 in stages) and not (shard_idx in completed_s2 and s2_path.exists())
 
-        batch_imgs: list[Image.Image] = []
-        batch_prompts: list[str] = []
-        batch_sources: list[str] = []
-        for _ in range(shard_size):
-            try:
-                img, prompt, src = next(record_iter)
-            except StopIteration:
-                break
-            batch_imgs.append(img)
-            batch_prompts.append(prompt)
-            batch_sources.append(src)
-
-        if not batch_imgs:
+        shard_entries = train_schedule[shard_idx * shard_size : (shard_idx + 1) * shard_size]
+        if not shard_entries:
             break
 
         if not write_s1 and not write_s2:
-            pbar.update(len(batch_imgs))
+            pbar.update(len(shard_entries))
             continue
+
+        batch_imgs: list[Image.Image] = []
+        batch_prompts: list[str] = []
+        batch_sources: list[str] = []
+        for src, idx in shard_entries:
+            img, prompt, s_label = _load_single_record(src, idx, ffhq_ds, sfhq_train_df, sfhq_img_dir)
+            batch_imgs.append(img)
+            batch_prompts.append(prompt)
+            batch_sources.append(s_label)
 
         s1_latents, s1_dino_q, s1_dino_s = [], [], []
         s2_latents = []
@@ -406,6 +425,8 @@ def build_hybrid_cache(
         manifest.update(
             {
                 "total_train_samples": total_train,
+                "stage1_samples": total_train if len(completed_s1) == expected_shards else None,
+                "stage2_samples": total_train if len(completed_s2) == expected_shards else None,
                 "ffhq_train_count": len(ffhq_train_idx),
                 "sfhq_train_count": len(sfhq_train_df),
                 "shard_size": shard_size,

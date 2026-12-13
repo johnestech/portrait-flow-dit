@@ -47,19 +47,22 @@ FIXED_VAL_PROMPTS = [
 
 
 def save_checkpoint_atomic(state: dict, path: str | Path, keep_last: int = 2) -> None:
-    """Write checkpoint via temp-file + atomic rename, update latest.pt, and prune older epoch files."""
+    """Write checkpoint once via temp-file + atomic rename, update latest.json pointer, and prune old files."""
     ckpt_path = Path(path)
     ckpt_dir = ckpt_path.parent
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    tmp_path = ckpt_path.with_suffix(ckpt_path.suffix + ".tmp")
-    torch.save(state, tmp_path)
+    tmp_path = ckpt_path.with_suffix(path.suffix + ".tmp" if isinstance(path, Path) else ckpt_path.suffix + ".tmp")
+    with open(tmp_path, "wb") as f:
+        torch.save(state, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp_path, ckpt_path)
 
-    latest_path = ckpt_dir / "latest.pt"
-    latest_tmp = ckpt_dir / "latest.pt.tmp"
-    torch.save(state, latest_tmp)
-    os.replace(latest_tmp, latest_path)
+    pointer_path = ckpt_dir / "latest.json"
+    pointer_tmp = ckpt_dir / "latest.json.tmp"
+    pointer_tmp.write_text(json.dumps({"checkpoint": ckpt_path.name}, indent=2), encoding="utf-8")
+    os.replace(pointer_tmp, pointer_path)
 
     if keep_last > 0:
         epoch_files = sorted(ckpt_dir.glob("epoch_*.pt"))
@@ -72,9 +75,17 @@ def load_latest_checkpoint(ckpt_dir: str | Path) -> Path | None:
     directory = Path(ckpt_dir)
     if not directory.exists():
         return None
-    latest = directory / "latest.pt"
-    if latest.exists():
-        return latest
+    pointer_path = directory / "latest.json"
+    if pointer_path.exists():
+        try:
+            name = json.loads(pointer_path.read_text(encoding="utf-8")).get("checkpoint")
+            if name and (directory / name).exists():
+                return directory / name
+        except (ValueError, OSError):
+            pass
+    legacy_latest = directory / "latest.pt"
+    if legacy_latest.exists():
+        return legacy_latest
     epoch_files = sorted(directory.glob("epoch_*.pt"))
     return epoch_files[-1] if epoch_files else None
 

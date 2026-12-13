@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 
 import cv2
@@ -50,14 +52,32 @@ def _tensor_to_uint8_rgb(tensor: torch.Tensor) -> np.ndarray:
 
 
 def _write_mp4(frames: list[np.ndarray], fps: int = 10) -> str:
-    tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-    tmp.close()
+    raw = tempfile.NamedTemporaryFile(suffix="_raw.mp4", delete=False)
+    raw.close()
     h, w, _ = frames[0].shape
-    writer = cv2.VideoWriter(tmp.name, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
+    writer = cv2.VideoWriter(raw.name, cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
     for frame in frames:
         writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
     writer.release()
-    return tmp.name
+
+    # Transcode mp4v -> browser-playable H.264 (yuv420p) when ffmpeg is available (standard on Colab).
+    if shutil.which("ffmpeg"):
+        h264 = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+        h264.close()
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-loglevel", "error",
+                "-i", raw.name,
+                "-vcodec", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                h264.name,
+            ],
+            check=False,
+        )
+        if res.returncode == 0:
+            Path(raw.name).unlink(missing_ok=True)
+            return h264.name
+        Path(h264.name).unlink(missing_ok=True)
+    return raw.name
 
 
 class PortraitStudioEngine:

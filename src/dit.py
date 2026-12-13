@@ -18,7 +18,7 @@ class RMSNorm(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x_f32 = x.float()
         normed = x_f32 * torch.rsqrt(x_f32.pow(2).mean(dim=-1, keepdim=True) + self.eps)
-        return normed.to(dtype=x.dtype) * self.weight
+        return (normed * self.weight.float()).to(dtype=x.dtype)
 
 
 def _modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
@@ -102,7 +102,7 @@ class CrossAttention(nn.Module):
         self,
         x: torch.Tensor,
         context: torch.Tensor,
-        context_mask: torch.Tensor | None = None,
+        attn_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         bsz, n_tok, dim = x.shape
         ctx_len = context.shape[1]
@@ -113,16 +113,6 @@ class CrossAttention(nn.Module):
 
         q = self.q_norm(q)
         k = self.k_norm(k)
-
-        attn_mask = None
-        if context_mask is not None:
-            valid = context_mask.to(dtype=torch.bool)
-            # Guard against degenerate all-False rows that would produce NaN softmax outputs.
-            if not valid.any(dim=-1).all():
-                valid = valid.clone()
-                empty_rows = ~valid.any(dim=-1)
-                valid[empty_rows, 0] = True
-            attn_mask = valid[:, None, None, :]  # [B, 1, 1, L], True = attend in PyTorch SDPA
 
         attn = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         out = attn.transpose(1, 2).reshape(bsz, n_tok, dim)
@@ -211,7 +201,19 @@ class PortraitDiT(nn.Module):
         self.final_linear = nn.Linear(dim, cfg.patch_size * cfg.patch_size * cfg.in_channels)
 
         self._init_weights()
-        self._rope_cache: dict[tuple[int, int, str, torch.dtype], tuple[torch.Tensor, torch.Tensor]] = {}
+
+        # Precompute float32 2D RoPE buffers for Stage 1 (base_grid) and Stage 2 (2 * base_grid)
+        # so torch.compile traces with zero graph breaks or dict mutations.
+        cos_s1, sin_s1 = build_2d_rope_cache(
+            cfg.base_grid, cfg.base_grid, self.head_dim, base_grid=cfg.base_grid, theta=cfg.rope_theta
+        )
+        cos_s2, sin_s2 = build_2d_rope_cache(
+            cfg.base_grid * 2, cfg.base_grid * 2, self.head_dim, base_grid=cfg.base_grid, theta=cfg.rope_theta
+        )
+        self.register_buffer("_rope_cos_s1", cos_s1, persistent=False)
+        self.register_buffer("_rope_sin_s1", sin_s1, persistent=False)
+        self.register_buffer("_rope_cos_s2", cos_s2, persistent=False)
+        self.register_buffer("_rope_sin_s2", sin_s2, persistent=False)
 
     def _init_weights(self) -> None:
         for m in self.modules():
@@ -234,22 +236,21 @@ class PortraitDiT(nn.Module):
         nn.init.zeros_(self.final_linear.bias)
 
     def _get_rope(
-        self, grid_h: int, grid_w: int, device: torch.device, dtype: torch.dtype
+        self, grid_h: int, grid_w: int, device: torch.device
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        key = (grid_h, grid_w, str(device), dtype)
-        cached = self._rope_cache.get(key)
-        if cached is None:
-            cached = build_2d_rope_cache(
-                grid_h=grid_h,
-                grid_w=grid_w,
-                head_dim=self.head_dim,
-                base_grid=self.cfg.base_grid,
-                theta=self.cfg.rope_theta,
-                device=device,
-                dtype=dtype,
-            )
-            self._rope_cache[key] = cached
-        return cached
+        if grid_h == self.cfg.base_grid and grid_w == self.cfg.base_grid:
+            return self._rope_cos_s1, self._rope_sin_s1
+        if grid_h == self.cfg.base_grid * 2 and grid_w == self.cfg.base_grid * 2:
+            return self._rope_cos_s2, self._rope_sin_s2
+        return build_2d_rope_cache(
+            grid_h=grid_h,
+            grid_w=grid_w,
+            head_dim=self.head_dim,
+            base_grid=self.cfg.base_grid,
+            theta=self.cfg.rope_theta,
+            device=device,
+            dtype=torch.float32,
+        )
 
     def _unpatchify(self, x: torch.Tensor, grid_h: int, grid_w: int) -> torch.Tensor:
         bsz = x.shape[0]
@@ -277,14 +278,21 @@ class PortraitDiT(nn.Module):
 
         # Patchify: [B, C, H, W] -> [B, N, D]
         tokens = self.patch_embed(x).flatten(2).transpose(1, 2)
-        cos, sin = self._get_rope(grid_h, grid_w, tokens.device, tokens.dtype)
+        cos, sin = self._get_rope(grid_h, grid_w, tokens.device)
+
+        # Branchless guard computed once per forward pass so TorchDynamo produces 0 graph breaks.
+        attn_mask = None
+        if t5_mask is not None:
+            valid = t5_mask.to(dtype=torch.bool).clone()
+            valid[:, 0] = valid[:, 0] | (~valid.any(dim=-1))
+            attn_mask = valid[:, None, None, :]
 
         c = self.time_embed(t) + self.pooled_embed(siglip_pooled)  # [B, D]
         context = self.caption_proj(t5_hidden)  # [B, L, D]
 
         repa_hidden: torch.Tensor | None = None
         for idx, blk in enumerate(self.blocks, start=1):
-            tokens = blk(tokens, c, context, t5_mask, cos, sin)
+            tokens = blk(tokens, c, context, attn_mask, cos, sin)
             if return_repa_layer is not None and idx == return_repa_layer:
                 repa_hidden = tokens
 
