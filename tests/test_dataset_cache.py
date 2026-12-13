@@ -1,8 +1,9 @@
 import json
 import numpy as np
 import pandas as pd
+from PIL import Image
 import torch
-from src.cache import select_sfhq_rows, stage_shards_to_local
+from src.cache import _pil_batch_to_tensor, _resolve_sfhq_paths, select_sfhq_rows, stage_shards_to_local
 from src.dataset import ShardedLatentDataset
 from src.metrics import compute_feature_stats, frechet_distance
 
@@ -82,3 +83,40 @@ def test_frechet_distance_identical_and_monotonic():
     d_near = frechet_distance(mu, cov, mu_near, cov_near)
     d_far = frechet_distance(mu, cov, mu_far, cov_far)
     assert 0.0 < d_near < d_far
+
+
+def test_resolve_sfhq_paths_handles_flat_and_nested_images(tmp_path):
+    # Layout 1: Kaggle SFHQ-T2I nested images/images/
+    nested_root = tmp_path / "nested"
+    (nested_root / "images" / "images").mkdir(parents=True)
+    pd.DataFrame(
+        [{"image_filename": "FLUX1_pro_001.jpg", "model_used": "FLUX1_pro", "text_prompt": "portrait"}]
+    ).to_csv(nested_root / "SFHQ_T2I_dataset.csv", index=False)
+    Image.new("RGB", (64, 64), (128, 64, 32)).save(nested_root / "images" / "images" / "FLUX1_pro_001.jpg")
+
+    df_nested, img_dir_nested = _resolve_sfhq_paths(nested_root)
+    assert len(df_nested) == 1
+    assert img_dir_nested == nested_root / "images" / "images"
+    assert (img_dir_nested / "FLUX1_pro_001.jpg").exists()
+
+    # Layout 2: Flat images/
+    flat_root = tmp_path / "flat"
+    (flat_root / "images").mkdir(parents=True)
+    pd.DataFrame(
+        [{"image_filename": "FLUX1_dev_001.jpg", "model_used": "FLUX1_dev", "text_prompt": "portrait"}]
+    ).to_csv(flat_root / "SFHQ_T2I_dataset.csv", index=False)
+    Image.new("RGB", (64, 64), (10, 20, 30)).save(flat_root / "images" / "FLUX1_dev_001.jpg")
+
+    df_flat, img_dir_flat = _resolve_sfhq_paths(flat_root)
+    assert len(df_flat) == 1
+    assert img_dir_flat == flat_root / "images"
+
+
+def test_pil_batch_to_tensor_center_crops_and_scales_range():
+    imgs = [Image.new("RGB", (96, 64), (255, 0, 128)), Image.new("RGB", (64, 64), (0, 0, 0))]
+    t = _pil_batch_to_tensor(imgs, 32)
+    assert t.shape == (2, 3, 32, 32)
+    assert t.dtype == torch.float32
+    assert float(t.min()) >= -1.001 and float(t.max()) <= 1.001
+    assert abs(float(t[0, 0].mean()) - 1.0) < 1e-3
+    assert abs(float(t[1].mean()) - (-1.0)) < 1e-3

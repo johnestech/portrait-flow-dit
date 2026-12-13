@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import glob
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Iterable
 
@@ -12,6 +14,7 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 import torch
+import torch.nn.functional as F
 from tqdm.auto import tqdm
 
 from src.config import ExperimentConfig, load_config
@@ -79,29 +82,45 @@ def _atomic_torch_save(obj: dict, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def _pil_batch_to_tensor(images: list[Image.Image], size: int) -> torch.Tensor:
-    from torchvision.transforms import InterpolationMode
-    from torchvision.transforms import functional as TF
+def _pil_to_square_tensor(img: Image.Image, size: int) -> torch.Tensor:
+    rgb = img.convert("RGB")
+    # Center-crop to square before anti-aliased bicubic resize; never horizontally flip.
+    w, h = rgb.size
+    if w != h:
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        rgb = rgb.crop((left, top, left + side, top + side))
+    if rgb.size != (size, size):
+        rgb = rgb.resize((size, size), Image.Resampling.BICUBIC)
+    arr = np.asarray(rgb, dtype=np.float32)
+    return torch.from_numpy(arr).permute(2, 0, 1).div_(127.5).sub_(1.0)
 
-    tensors = []
-    for img in images:
-        rgb = img.convert("RGB")
-        # Center-crop to square before anti-aliased bicubic resize; never horizontally flip.
-        w, h = rgb.size
-        if w != h:
-            side = min(w, h)
-            rgb = TF.center_crop(rgb, [side, side])
-        if rgb.size != (size, size):
-            rgb = TF.resize(rgb, [size, size], interpolation=InterpolationMode.BICUBIC, antialias=True)
-        arr = torch.from_numpy(np.asarray(rgb, dtype=np.float32)).permute(2, 0, 1) / 127.5 - 1.0
-        tensors.append(arr)
-    return torch.stack(tensors, dim=0)
+
+def _pil_batch_to_tensor(images: list[Image.Image], size: int) -> torch.Tensor:
+    return torch.stack([_pil_to_square_tensor(img, size) for img in images], dim=0)
 
 
 def _pil_batch_to_imagenet_norm(images: list[Image.Image], size: int) -> torch.Tensor:
     t = (_pil_batch_to_tensor(images, size) + 1.0) * 0.5  # [0, 1]
     mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(1, 3, 1, 1)
     std = torch.tensor(IMAGENET_STD, dtype=torch.float32).view(1, 3, 1, 1)
+    return (t - mean) / std
+
+
+def _gpu_resize_m1_1(x_m1_1: torch.Tensor, size: int) -> torch.Tensor:
+    if x_m1_1.shape[-2:] == (size, size):
+        return x_m1_1
+    return F.interpolate(
+        x_m1_1.float(), size=(size, size), mode="bicubic", align_corners=False, antialias=True
+    ).clamp(-1.0, 1.0)
+
+
+def _gpu_imagenet_norm(x_m1_1: torch.Tensor, size: int) -> torch.Tensor:
+    x = _gpu_resize_m1_1(x_m1_1, size)
+    t = (x + 1.0) * 0.5
+    mean = torch.tensor(IMAGENET_MEAN, device=x.device, dtype=torch.float32).view(1, 3, 1, 1)
+    std = torch.tensor(IMAGENET_STD, device=x.device, dtype=torch.float32).view(1, 3, 1, 1)
     return (t - mean) / std
 
 
@@ -126,21 +145,46 @@ def _load_dinov2(repo_id: str, device: torch.device, dtype: torch.dtype):
     return model
 
 
+def _resolve_sfhq_paths(root: Path) -> tuple[pd.DataFrame, Path]:
+    """Locate SFHQ_T2I_dataset.csv and its image folder (flat images/ or Kaggle nested images/images/) in O(1)."""
+    direct_csv = root / "SFHQ_T2I_dataset.csv"
+    if direct_csv.exists():
+        csv_path = direct_csv
+    else:
+        csv_matches = glob.glob(str(root / "**" / "SFHQ_T2I_dataset.csv"), recursive=True)
+        if not csv_matches:
+            raise FileNotFoundError(f"SFHQ_T2I_dataset.csv not found inside {root}")
+        csv_path = Path(csv_matches[0])
+
+    df = pd.read_csv(csv_path)
+    sample_fname = None
+    if "image_filename" in df.columns:
+        valid = df["image_filename"].dropna()
+        if not valid.empty:
+            sample_fname = str(valid.iloc[0])
+
+    candidates = [
+        csv_path.parent / "images" / "images",
+        csv_path.parent / "images",
+        root / "images" / "images",
+        root / "images",
+    ]
+    for cand in candidates:
+        if cand.is_dir() and sample_fname and (cand / sample_fname).exists():
+            return df, cand
+
+    for cand in candidates:
+        if cand.is_dir():
+            return df, cand
+
+    raise FileNotFoundError(f"images/ directory not found inside {root}")
+
+
 def _load_sfhq_source(slug: str) -> tuple[pd.DataFrame, Path]:
     import kagglehub
 
     root = Path(kagglehub.dataset_download(slug))
-    csv_matches = glob.glob(str(root / "**" / "SFHQ_T2I_dataset.csv"), recursive=True)
-    if not csv_matches:
-        raise FileNotFoundError(f"SFHQ_T2I_dataset.csv not found inside {root}")
-    csv_path = Path(csv_matches[0])
-    image_dir = csv_path.parent / "images"
-    if not image_dir.exists():
-        img_dirs = glob.glob(str(root / "**" / "images"), recursive=True)
-        if not img_dirs:
-            raise FileNotFoundError(f"images/ directory not found inside {root}")
-        image_dir = Path(img_dirs[0])
-    return pd.read_csv(csv_path), image_dir
+    return _resolve_sfhq_paths(root)
 
 
 def _iter_hybrid_records(
@@ -176,6 +220,43 @@ def _load_single_record(
     return img, str(row["text_prompt"]).strip(), "sfhq"
 
 
+def _load_chunk_tensors(
+    chunk_idx: list[tuple[str, int]],
+    ffhq_ds,
+    sfhq_df: pd.DataFrame,
+    sfhq_image_dir: Path,
+    target_size: int,
+    executor: ThreadPoolExecutor | None = None,
+) -> tuple[torch.Tensor, list[str], list[str]]:
+    """Load and resize a mini-batch of hybrid records in parallel without buffering a full shard in RAM."""
+    # Read Arrow-backed FFHQ rows on main thread, defer PIL decode/resize + SFHQ file I/O to worker threads.
+    raw_items: list[tuple[str, Image.Image | Path, str, str]] = []
+    for src, idx in chunk_idx:
+        if src == "ffhq":
+            row = ffhq_ds[idx]
+            raw_items.append(("pil", row["image"], str(row["text"]).strip(), "ffhq"))
+        else:
+            row = sfhq_df.iloc[idx]
+            img_path = sfhq_image_dir / str(row["image_filename"])
+            raw_items.append(("path", img_path, str(row["text_prompt"]).strip(), "sfhq"))
+
+    def _to_tensor(item: tuple[str, Image.Image | Path, str, str]) -> torch.Tensor:
+        kind, payload, _, _ = item
+        if kind == "pil":
+            return _pil_to_square_tensor(payload, target_size)  # type: ignore[arg-type]
+        with Image.open(payload) as im:  # type: ignore[arg-type]
+            return _pil_to_square_tensor(im, target_size)
+
+    if executor is not None:
+        tensors = list(executor.map(_to_tensor, raw_items))
+    else:
+        tensors = [_to_tensor(it) for it in raw_items]
+
+    prompts = [it[2] for it in raw_items]
+    sources = [it[3] for it in raw_items]
+    return torch.stack(tensors, dim=0), prompts, sources
+
+
 @torch.no_grad()
 def _compute_and_save_val_stats(
     val_index_schedule: list[tuple[str, int]],
@@ -199,11 +280,12 @@ def _compute_and_save_val_stats(
         and (val_dir / "ref_sfhq_stats.npz").exists()
         and (val_dir / "val_latents_256.pt").exists()
     ):
-        print(f"Validation stats already present in {val_dir}; skipping.")
+        print(f"Validation stats already present in {val_dir}; skipping.", flush=True)
         return
 
     latents_256 = []
     latents_512_sub = []
+    prompts_512_sub = []
     sub512_counts = {"ffhq": 0, "sfhq": 0}
     metadata = []
     feats = {
@@ -211,41 +293,47 @@ def _compute_and_save_val_stats(
         "sfhq": {"inc": [], "dino": []},
     }
 
-    for start in tqdm(range(0, len(val_index_schedule), batch_size), desc="Encoding validation set"):
-        chunk_idx = val_index_schedule[start : start + batch_size]
-        chunk = [
-            _load_single_record(src, idx, ffhq_ds, sfhq_val_df, sfhq_img_dir)
-            for src, idx in chunk_idx
-        ]
-        imgs = [c[0] for c in chunk]
-        prompts = [c[1] for c in chunk]
-        sources = [c[2] for c in chunk]
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        for batch_i, start in enumerate(range(0, len(val_index_schedule), batch_size)):
+            chunk_idx = val_index_schedule[start : start + batch_size]
+            x512_cpu, prompts, sources = _load_chunk_tensors(
+                chunk_idx, ffhq_ds, sfhq_val_df, sfhq_img_dir, target_size=512, executor=executor
+            )
+            x512 = x512_cpu.to(device=device, dtype=torch.float32, non_blocking=True)
 
-        x256 = _pil_batch_to_tensor(imgs, 256)
-        z256 = vae.encode(x256, sample_posterior=False).cpu().to(torch.float16)
-        latents_256.append(z256)
+            x256 = _gpu_resize_m1_1(x512, 256)
+            z256 = vae.encode(x256, sample_posterior=False, chunk_size=32).cpu().to(torch.float16)
+            latents_256.append(z256)
 
-        # Keep a balanced 512px validation subset (up to 256 FFHQ + 256 SFHQ).
-        want_512 = []
-        for i, src in enumerate(sources):
-            if sub512_counts[src] < 256:
-                want_512.append(i)
-                sub512_counts[src] += 1
-        if want_512:
-            x512 = _pil_batch_to_tensor([imgs[i] for i in want_512], 512)
-            z512 = vae.encode(x512, sample_posterior=False).cpu().to(torch.float16)
-            latents_512_sub.append(z512)
+            # Keep a balanced 512px validation subset (up to 256 FFHQ + 256 SFHQ).
+            want_512 = []
+            for i, src in enumerate(sources):
+                if sub512_counts[src] < 256:
+                    want_512.append(i)
+                    sub512_counts[src] += 1
+            if want_512:
+                z512 = vae.encode(x512[want_512], sample_posterior=False, chunk_size=16).cpu().to(torch.float16)
+                latents_512_sub.append(z512)
+                prompts_512_sub.extend(prompts[i] for i in want_512)
 
-        x299 = _pil_batch_to_imagenet_norm(imgs, 299).to(device)
-        inc_out = inception(x299).float().cpu().numpy()
+            x299 = _gpu_imagenet_norm(x512, 299)
+            inc_out = inception(x299).float().cpu().numpy()
 
-        x224 = _pil_batch_to_imagenet_norm(imgs, 224).to(device, dtype=dtype)
-        dino_cls = dino(pixel_values=x224).last_hidden_state[:, 0, :].float().cpu().numpy()
+            x224 = _gpu_imagenet_norm(x512, 224).to(dtype=dtype)
+            dino_cls = dino(pixel_values=x224).last_hidden_state[:, 0, :].float().cpu().numpy()
 
-        for i, (prompt, src) in enumerate(zip(prompts, sources)):
-            metadata.append({"idx": start + i, "prompt": prompt, "source": src})
-            feats[src]["inc"].append(inc_out[i])
-            feats[src]["dino"].append(dino_cls[i])
+            for i, (prompt, src) in enumerate(zip(prompts, sources)):
+                metadata.append({"idx": start + i, "prompt": prompt, "source": src})
+                feats[src]["inc"].append(inc_out[i])
+                feats[src]["dino"].append(dino_cls[i])
+
+            if (batch_i + 1) % 25 == 0 or (start + len(chunk_idx)) >= len(val_index_schedule):
+                done = start + len(chunk_idx)
+                print(
+                    f"[val] {done}/{len(val_index_schedule)} encoded ({time.time() - t0:.1f}s)",
+                    flush=True,
+                )
 
     for src in ("ffhq", "sfhq"):
         if not feats[src]["inc"]:
@@ -264,10 +352,12 @@ def _compute_and_save_val_stats(
     _atomic_torch_save({"latents_256": torch.cat(latents_256, dim=0)}, val_dir / "val_latents_256.pt")
     if latents_512_sub:
         _atomic_torch_save(
-            {"latents_512": torch.cat(latents_512_sub, dim=0)},
+            {"latents_512": torch.cat(latents_512_sub, dim=0), "prompts": prompts_512_sub},
             val_dir / "val_latents_512_sub.pt",
         )
-    meta_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    meta_tmp = meta_path.with_suffix(".json.tmp")
+    meta_tmp.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+    os.replace(meta_tmp, meta_path)
 
 
 @torch.no_grad()
@@ -346,99 +436,118 @@ def build_hybrid_cache(
     need_s2 = 2 in stages and len(completed_s2) < expected_shards
 
     if not need_s1 and not need_s2:
-        print(f"All {expected_shards} shards already cached in {shard_dir}; nothing to do.")
+        print(f"All {expected_shards} shards already cached in {shard_dir}; nothing to do.", flush=True)
         return shard_dir
 
-    pbar = tqdm(total=total_train, desc="Caching hybrid portraits")
+    t_start = time.time()
+    shards_written = 0
+    shards_todo = sum(
+        1
+        for i in range(expected_shards)
+        if ((1 in stages) and not (i in completed_s1 and (shard_dir / f"stage1_shard_{i:04d}.pt").exists()))
+        or ((2 in stages) and not (i in completed_s2 and (shard_dir / f"stage2_shard_{i:04d}.pt").exists()))
+    )
 
-    for shard_idx in range(expected_shards):
-        s1_path = shard_dir / f"stage1_shard_{shard_idx:04d}.pt"
-        s2_path = shard_dir / f"stage2_shard_{shard_idx:04d}.pt"
-        write_s1 = (1 in stages) and not (shard_idx in completed_s1 and s1_path.exists())
-        write_s2 = (2 in stages) and not (shard_idx in completed_s2 and s2_path.exists())
+    with ThreadPoolExecutor(max_workers=12) as executor:
+        for shard_idx in range(expected_shards):
+            s1_path = shard_dir / f"stage1_shard_{shard_idx:04d}.pt"
+            s2_path = shard_dir / f"stage2_shard_{shard_idx:04d}.pt"
+            write_s1 = (1 in stages) and not (shard_idx in completed_s1 and s1_path.exists())
+            write_s2 = (2 in stages) and not (shard_idx in completed_s2 and s2_path.exists())
 
-        shard_entries = train_schedule[shard_idx * shard_size : (shard_idx + 1) * shard_size]
-        if not shard_entries:
-            break
+            shard_entries = train_schedule[shard_idx * shard_size : (shard_idx + 1) * shard_size]
+            if not shard_entries:
+                break
 
-        if not write_s1 and not write_s2:
-            pbar.update(len(shard_entries))
-            continue
+            if not write_s1 and not write_s2:
+                continue
 
-        batch_imgs: list[Image.Image] = []
-        batch_prompts: list[str] = []
-        batch_sources: list[str] = []
-        for src, idx in shard_entries:
-            img, prompt, s_label = _load_single_record(src, idx, ffhq_ds, sfhq_train_df, sfhq_img_dir)
-            batch_imgs.append(img)
-            batch_prompts.append(prompt)
-            batch_sources.append(s_label)
+            shard_t0 = time.time()
+            load_res = 512 if write_s2 else 256
+            batch_prompts: list[str] = []
+            batch_sources: list[str] = []
+            s1_latents, s1_dino_q, s1_dino_s = [], [], []
+            s2_latents = []
 
-        s1_latents, s1_dino_q, s1_dino_s = [], [], []
-        s2_latents = []
+            for sub in range(0, len(shard_entries), encode_batch_size):
+                sub_entries = shard_entries[sub : sub + encode_batch_size]
+                x_cpu, sub_prompts, sub_sources = _load_chunk_tensors(
+                    sub_entries, ffhq_ds, sfhq_train_df, sfhq_img_dir, target_size=load_res, executor=executor
+                )
+                batch_prompts.extend(sub_prompts)
+                batch_sources.extend(sub_sources)
+                x_gpu = x_cpu.to(device=device, dtype=torch.float32, non_blocking=True)
 
-        for sub in range(0, len(batch_imgs), encode_batch_size):
-            sub_imgs = batch_imgs[sub : sub + encode_batch_size]
+                if write_s1:
+                    x256 = _gpu_resize_m1_1(x_gpu, 256)
+                    z256 = vae.encode(x256, sample_posterior=True, chunk_size=32).cpu().to(torch.float16)
+                    s1_latents.append(z256)
+
+                    x224 = _gpu_imagenet_norm(x_gpu, 224).to(dtype=dtype)
+                    # Strip CLS token (index 0) -> [B, 256, 768] spatial 16x16 patch tokens.
+                    patches = dino(pixel_values=x224).last_hidden_state[:, 1:, :]
+                    dq, ds = quantize_dino_features(patches)
+                    s1_dino_q.append(dq.cpu())
+                    s1_dino_s.append(ds.cpu())
+
+                if write_s2:
+                    z512 = vae.encode(x_gpu, sample_posterior=True, chunk_size=16).cpu().to(torch.float16)
+                    s2_latents.append(z512)
+
             if write_s1:
-                x256 = _pil_batch_to_tensor(sub_imgs, 256)
-                z256 = vae.encode(x256, sample_posterior=True).cpu().to(torch.float16)
-                s1_latents.append(z256)
-
-                x224 = _pil_batch_to_imagenet_norm(sub_imgs, 224).to(device, dtype=dtype)
-                # Strip CLS token (index 0) -> [B, 256, 768] spatial 16x16 patch tokens.
-                patches = dino(pixel_values=x224).last_hidden_state[:, 1:, :]
-                dq, ds = quantize_dino_features(patches)
-                s1_dino_q.append(dq.cpu())
-                s1_dino_s.append(ds.cpu())
+                _atomic_torch_save(
+                    {
+                        "latents_256": torch.cat(s1_latents, dim=0),
+                        "dino_q": torch.cat(s1_dino_q, dim=0),
+                        "dino_scale": torch.cat(s1_dino_s, dim=0),
+                        "prompts": batch_prompts,
+                        "sources": batch_sources,
+                    },
+                    s1_path,
+                )
+                completed_s1.add(shard_idx)
 
             if write_s2:
-                x512 = _pil_batch_to_tensor(sub_imgs, 512)
-                z512 = vae.encode(x512, sample_posterior=True).cpu().to(torch.float16)
-                s2_latents.append(z512)
+                _atomic_torch_save(
+                    {
+                        "latents_512": torch.cat(s2_latents, dim=0),
+                        "prompts": batch_prompts,
+                        "sources": batch_sources,
+                    },
+                    s2_path,
+                )
+                completed_s2.add(shard_idx)
 
-            pbar.update(len(sub_imgs))
-
-        if write_s1:
-            _atomic_torch_save(
+            manifest.update(
                 {
-                    "latents_256": torch.cat(s1_latents, dim=0),
-                    "dino_q": torch.cat(s1_dino_q, dim=0),
-                    "dino_scale": torch.cat(s1_dino_s, dim=0),
-                    "prompts": batch_prompts,
-                    "sources": batch_sources,
-                },
-                s1_path,
+                    "total_train_samples": total_train,
+                    "stage1_samples": total_train if len(completed_s1) == expected_shards else None,
+                    "stage2_samples": total_train if len(completed_s2) == expected_shards else None,
+                    "ffhq_train_count": len(ffhq_train_idx),
+                    "sfhq_train_count": len(sfhq_train_df),
+                    "shard_size": shard_size,
+                    "expected_shards": expected_shards,
+                    "completed_stage1": sorted(completed_s1),
+                    "completed_stage2": sorted(completed_s2),
+                }
             )
-            completed_s1.add(shard_idx)
+            manifest_tmp = manifest_path.with_suffix(".json.tmp")
+            manifest_tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            os.replace(manifest_tmp, manifest_path)
 
-        if write_s2:
-            _atomic_torch_save(
-                {
-                    "latents_512": torch.cat(s2_latents, dim=0),
-                    "prompts": batch_prompts,
-                    "sources": batch_sources,
-                },
-                s2_path,
+            shards_written += 1
+            elapsed = time.time() - t_start
+            avg_per_shard = elapsed / shards_written
+            eta_min = avg_per_shard * max(shards_todo - shards_written, 0) / 60.0
+            print(
+                f"[shard {shard_idx + 1:02d}/{expected_shards}] "
+                f"n={len(shard_entries)} | dt={time.time() - shard_t0:.1f}s | "
+                f"s1={len(completed_s1)}/{expected_shards} s2={len(completed_s2)}/{expected_shards} | "
+                f"ETA={eta_min:.1f}m",
+                flush=True,
             )
-            completed_s2.add(shard_idx)
 
-        manifest.update(
-            {
-                "total_train_samples": total_train,
-                "stage1_samples": total_train if len(completed_s1) == expected_shards else None,
-                "stage2_samples": total_train if len(completed_s2) == expected_shards else None,
-                "ffhq_train_count": len(ffhq_train_idx),
-                "sfhq_train_count": len(sfhq_train_df),
-                "shard_size": shard_size,
-                "expected_shards": expected_shards,
-                "completed_stage1": sorted(completed_s1),
-                "completed_stage2": sorted(completed_s2),
-            }
-        )
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-
-    pbar.close()
-    print(f"Hybrid cache complete in {shard_dir} ({total_train:,} train samples).")
+    print(f"Hybrid cache complete in {shard_dir} ({total_train:,} train samples).", flush=True)
     return shard_dir
 
 

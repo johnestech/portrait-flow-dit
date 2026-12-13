@@ -296,13 +296,15 @@ def run_inline_validation(
 
     with ema.average_parameters(model):
         if val_lat_file.exists():
-            lat_blob = torch.load(val_lat_file, map_location="cpu", weights_only=False)[val_lat_key]
-            n_mse = min(len(lat_blob), 256, len(metadata))
+            lat_file_dict = torch.load(val_lat_file, map_location="cpu", weights_only=False)
+            lat_blob = lat_file_dict[val_lat_key]
+            lat_prompts = lat_file_dict.get("prompts") or [m["prompt"] for m in metadata]
+            n_mse = min(len(lat_blob), 256, len(lat_prompts))
             mse_vals = []
             gen_mse = torch.Generator(device=device).manual_seed(999)
             for s in range(0, n_mse, eval_batch_size):
                 z_clean = lat_blob[s : s + eval_batch_size].to(device=device, dtype=torch.float32)
-                b_prompts = [metadata[i]["prompt"] for i in range(s, s + len(z_clean))]
+                b_prompts = list(lat_prompts[s : s + len(z_clean)])
                 t5_c, m_c, sig_c = text_encoder.encode(b_prompts, cfg_drop_prob=0.0)
                 noise = torch.randn(z_clean.shape, generator=gen_mse, device=device, dtype=torch.float32)
                 t = torch.linspace(0.05, 0.95, len(z_clean), device=device, dtype=torch.float32)
@@ -640,10 +642,13 @@ def run_training(cfg: ExperimentConfig, resume: bool = True) -> Path:
 
         with open(metrics_log, "a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
+        fd_disp = row.get("fd_dinov2", row.get("ablation_fd_dinov2", float("nan")))
+        sig_disp = row.get("siglip2_score", row.get("ablation_siglip2_score", float("nan")))
         print(
             f"Epoch {ep_num}/{cfg.train.epochs} ({elapsed:.1f}s) | "
             f"fm={row['fm_loss']:.4f} repa={row['repa_loss']:.3f} (w={repa_w:.2f}) | "
-            f"fd_dinov2={row.get('fd_dinov2', float('nan')):.2f} best={best_fd_dinov2:.2f}"
+            f"fd_dinov2={fd_disp:.2f} siglip2={sig_disp:.3f} best={best_fd_dinov2:.2f}",
+            flush=True,
         )
 
         if ep_num % cfg.train.save_every_epochs == 0 or ep_num == cfg.train.epochs:
