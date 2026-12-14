@@ -51,3 +51,24 @@ def test_zero_openai_references_across_codebase():
         text = path.read_text(encoding="utf-8")
         for forbidden in FORBIDDEN_STRINGS:
             assert forbidden not in text, f"Forbidden token {forbidden!r} found in {path}"
+
+
+def test_hf_space_bundle_and_zerogpu_examples():
+    app_src = (REPO_ROOT / "app.py").read_text(encoding="utf-8")
+    assert "spaces.GPU" in app_src
+    assert "_ensure_runtime_device" in app_src
+    assert "HF_MODEL_REPO" in app_src
+    assert "GENERATE_EXAMPLES" in app_src
+    assert "MORPH_EXAMPLES" in app_src
+    assert "run_on_click=True" in app_src
+
+    hf_dir = REPO_ROOT / "hf_space"
+    assert (hf_dir / "README.md").exists()
+    assert (hf_dir / "MODEL_CARD.md").exists()
+    assert "spaces" in (hf_dir / "requirements.txt").read_text(encoding="utf-8")
+    assert "ffmpeg" in (hf_dir / "packages.txt").read_text(encoding="utf-8")
+
+    pub_src = (REPO_ROOT / "scripts" / "publish_to_hf.py").read_text(encoding="utf-8")
+    ast.parse(pub_src)
+    for forbidden in FORBIDDEN_STRINGS:
+        assert forbidden not in pub_src
