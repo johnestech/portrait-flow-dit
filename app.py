@@ -296,55 +296,28 @@ class PortraitStudioEngine:
 
 
 GENERATE_EXAMPLES = [
-    [
-        "Close-up portrait of a young woman with wavy auburn hair and green eyes, warm golden hour sunlight, shallow depth of field.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 2, 2026, False,
-    ],
-    [
-        "Candid daylight photograph of a middle-aged Black man with rectangular glasses and short locs smiling softly outdoors.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 2, 101, False,
-    ],
-    [
-        "Studio headshot of an elderly East Asian woman with silver hair in a neat bun, gentle expression, soft diffused key light.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 2, 303, False,
-    ],
-    [
-        "Editorial portrait of a bearded Nordic man with blue eyes and weathered skin, dramatic directional side lighting against a dark backdrop.",
-        "apg", 5.5, 0.0, "heun", 28, 512, 2, 404, False,
-    ],
-    [
-        "Portrait of a South Asian man in his thirties with a neatly trimmed beard wearing a navy collared shirt, crisp natural window light.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 2, 505, False,
-    ],
-    [
-        "Close-up portrait of a young Latina woman with curly dark hair and small gold hoop earrings, warm indoor lighting, blurred cafe background.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 2, 606, False,
-    ],
-    [
-        "High-detail studio portrait of a Middle Eastern woman wearing a dark green headscarf, expressive brown eyes, soft rim lighting.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 2, 707, False,
-    ],
-    [
-        "Natural daylight portrait of a smiling teenage boy with freckles and messy brown hair wearing a gray hoodie in a park.",
-        "apg", 5.0, 0.0, "heun", 28, 512, 1, 808, True,
-    ],
+    ["A man with a neatly trimmed beard and glasses smiling warmly outdoors in natural daylight, shallow depth of field."],
+    ["A man with curly dark hair wearing a navy jacket, crisp natural window light, candid portrait photograph."],
+    ["A bearded man with blue eyes and weathered skin, dramatic side lighting against a dark studio backdrop."],
+    ["A young woman with wavy auburn hair and green eyes, warm golden hour sunlight, shallow depth of field."],
+    ["A woman with curly dark hair and small gold hoop earrings, warm indoor cafe lighting, natural expression."],
+    ["An elderly East Asian woman with silver hair in a neat bun, gentle smile, soft diffused studio key light."],
+    ["A smiling teenage boy with freckles and messy brown hair wearing a gray hoodie in a sunny park."],
+    ["A Middle Eastern woman wearing a dark green headscarf, expressive brown eyes, soft studio rim lighting."],
 ]
 
 MORPH_EXAMPLES = [
     [
-        "Close-up portrait of a young woman with wavy auburn hair and green eyes, warm golden hour sunlight.",
-        "Editorial portrait of an elderly East Asian man with silver hair and round glasses, soft studio lighting.",
-        101, 202, 9, "apg", 5.0, "heun", 24, 512,
+        "A man with a neatly trimmed beard and glasses smiling outdoors in natural daylight.",
+        "A young woman with wavy auburn hair and green eyes in warm golden hour sunlight.",
     ],
     [
-        "Candid daylight photograph of a middle-aged Black man with rectangular glasses smiling softly outdoors.",
-        "Editorial portrait of a bearded Nordic man with blue eyes, dramatic directional side lighting against a dark backdrop.",
-        303, 404, 9, "apg", 5.0, "heun", 24, 512,
+        "A young man with curly dark hair in a bright park, candid natural light.",
+        "An elderly man with silver hair and round glasses in soft studio lighting.",
     ],
     [
-        "Close-up portrait of a young Latina woman with curly dark hair, warm indoor cafe lighting.",
-        "High-detail studio portrait of a Middle Eastern woman wearing a dark green headscarf, soft rim lighting.",
-        505, 606, 9, "apg", 5.0, "heun", 24, 512,
+        "A woman with curly dark hair in warm indoor cafe lighting.",
+        "A woman wearing a dark green headscarf with soft studio rim lighting.",
     ],
 ]
 
@@ -404,13 +377,43 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
             resolution=resolution,
         )
 
+    @_gpu_task(duration=60)
+    def _run_generate_example(prompt_text: str):
+        return engine.generate(
+            prompt=prompt_text,
+            guidance_mode="apg",
+            guidance_scale=5.0,
+            apg_eta=0.0,
+            solver="heun",
+            steps=28,
+            resolution=default_res,
+            num_images=2,
+            seed=2026,
+            save_trajectory=False,
+        )
+
+    @_gpu_task(duration=120)
+    def _run_morph_example(prompt_a: str, prompt_b: str):
+        return engine.morph(
+            prompt_a=prompt_a,
+            prompt_b=prompt_b,
+            seed_a=101,
+            seed_b=202,
+            num_frames=9,
+            guidance_mode="apg",
+            guidance_scale=5.0,
+            solver="heun",
+            steps=24,
+            resolution=default_res,
+        )
+
     with gr.Blocks(title="PortraitFlow-DiT Studio") as demo:
         gr.Markdown("# PortraitFlow-DiT")
         gr.Markdown(
             "Custom 162M-parameter PyTorch Diffusion Transformer (`DiT-B/2`) trained from scratch "
             "on 110k hybrid portraits (Real FFHQ + curated FLUX.1 SFHQ-T2I) using **Rectified Flow**, "
             "**DINOv2 REPA**, **16-channel FLUX.1 VAE**, and **zero OpenAI dependencies** "
-            "(`Flan-T5-Large` + `SigLIP-2`). Tap any example below to run immediately."
+            "(`Flan-T5-Large` + `SigLIP-2`). Type any portrait description below or tap an example to run immediately."
         )
 
         with gr.Tabs():
@@ -418,10 +421,10 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
                 with gr.Row():
                     with gr.Column(scale=1):
                         prompt = gr.Textbox(
-                            label="Prompt",
+                            label="Enter your portrait prompt",
                             lines=3,
-                            value=GENERATE_EXAMPLES[0][0],
-                            placeholder="Describe subject, age, expression, hair, eyewear, lighting, and background...",
+                            value="",
+                            placeholder="e.g. A man with a neatly trimmed beard and glasses smiling outdoors in natural daylight...",
                         )
                         gen_btn = gr.Button("Generate Portraits", variant="primary")
                         with gr.Accordion("Sampling & Guidance Controls", open=False):
@@ -446,13 +449,14 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
                     solver, steps, resolution, num_images, seed, save_traj,
                 ]
                 gen_btn.click(fn=_run_generate, inputs=gen_inputs, outputs=[gallery, traj_video])
+                prompt.submit(fn=_run_generate, inputs=gen_inputs, outputs=[gallery, traj_video])
 
                 gr.Examples(
-                    label="Tap an Example to Generate",
+                    label="Tap a Prompt Example to Try",
                     examples=GENERATE_EXAMPLES,
-                    inputs=gen_inputs,
+                    inputs=[prompt],
                     outputs=[gallery, traj_video],
-                    fn=_run_generate,
+                    fn=_run_generate_example,
                     run_on_click=True,
                     cache_examples=False,
                 )
@@ -460,8 +464,18 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
             with gr.Tab("Prompt Morphing (SLERP)"):
                 with gr.Row():
                     with gr.Column(scale=1):
-                        prompt_a = gr.Textbox(label="Start Prompt", lines=2, value=MORPH_EXAMPLES[0][0])
-                        prompt_b = gr.Textbox(label="End Prompt", lines=2, value=MORPH_EXAMPLES[0][1])
+                        prompt_a = gr.Textbox(
+                            label="Start Prompt",
+                            lines=2,
+                            value=MORPH_EXAMPLES[0][0],
+                            placeholder="Describe the starting portrait...",
+                        )
+                        prompt_b = gr.Textbox(
+                            label="End Prompt",
+                            lines=2,
+                            value=MORPH_EXAMPLES[0][1],
+                            placeholder="Describe the target portrait...",
+                        )
                         morph_btn = gr.Button("Render SLERP Morph", variant="primary")
                         with gr.Accordion("Morph Controls", open=False):
                             with gr.Row():
@@ -485,11 +499,11 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
                 morph_btn.click(fn=_run_morph, inputs=morph_inputs, outputs=[morph_gallery, morph_video])
 
                 gr.Examples(
-                    label="Tap an Example to Morph",
+                    label="Tap a Morph Example to Try",
                     examples=MORPH_EXAMPLES,
-                    inputs=morph_inputs,
+                    inputs=[prompt_a, prompt_b],
                     outputs=[morph_gallery, morph_video],
-                    fn=_run_morph,
+                    fn=_run_morph_example,
                     run_on_click=True,
                     cache_examples=False,
                 )
