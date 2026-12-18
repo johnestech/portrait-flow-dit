@@ -18,13 +18,11 @@ Notice the order matters: subtract the shift *before* scaling on encode, and div
 
 ---
 
-## 2. Replacing OpenAI CLIP with Dual Non-OpenAI Conditioning (`src/encoders.py`)
+## 2. Dual Text Conditioning: Flan-T5-Large + SigLIP-2 (`src/encoders.py`)
 
-The previous SFHQ-T2I notebook used `openai/clip-vit-large-patch14`, which has two issues here:
-1. It is an OpenAI CLIP model (which we wanted to drop completely).
-2. Its hard 77-token context cap silently truncated the back half of long SFHQ-T2I and FFHQ portrait descriptions (usually where lighting and background details sit).
+The previous SFHQ-T2I notebook relied on a single causal 77-token text encoder, which silently truncated the back half of long SFHQ-T2I and FFHQ portrait descriptions (usually where lighting and background details sit).
 
-Modern diffusion transformers (SD3, FLUX) split text conditioning into two distinct roles, and we implement that same separation using two ungated Google models:
+Modern diffusion transformers (SD3, FLUX) split text conditioning into two distinct roles, and we implement that same separation using two ungated encoders:
 
 | Role | Encoder | Shape | Where It Enters `PortraitDiT` |
 | :--- | :--- | :--- | :--- |
@@ -119,11 +117,11 @@ Because Rectified Flow paths are nearly straight, basic Euler integration ($z_{t
 
 ## 7. Why Training Loss Lies — and How We Evaluate (`src/eval.py`, `src/metrics.py`)
 
-Flow matching MSE depends strongly on which random timesteps $t$ were sampled in an epoch and plateaus long before visual quality stops improving. Instead of selecting `best_ema.pt` by training loss, we track three non-OpenAI metrics against held-out **Real FFHQ (2,000)** and **Synthetic SFHQ-T2I (2,000)** validation splits:
+Flow matching MSE depends strongly on which random timesteps $t$ were sampled in an epoch and plateaus long before visual quality stops improving. Instead of selecting `best_ema.pt` by training loss, we track three complementary metrics against held-out **Real FFHQ (2,000)** and **Synthetic SFHQ-T2I (2,000)** validation splits:
 
 - **FID (Inception-v3)**: classical visual realism benchmark, computed separately on Real FFHQ and SFHQ-T2I so you can see whether the model generalizes to authentic camera photography rather than only imitating FLUX/SDXL renders.
 - **FD-DINOv2**: Fréchet Distance in `facebook/dinov2-base` CLS space. Modern studies show DINOv2 features track human perception of facial geometry and artifacts much better than 2015 ImageNet Inception features.
-- **SigLIP-2 Alignment**: mean cosine similarity between generated portraits and their prompts in `google/siglip2-base-patch16-256` space—a stronger, non-OpenAI replacement for CLIPScore.
+- **SigLIP-2 Alignment**: mean cosine similarity between generated portraits and their prompts in `google/siglip2-base-patch16-256` space—a stronger semantic alignment metric than legacy CLIPScore.
 
 ---
 

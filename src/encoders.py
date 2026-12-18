@@ -28,7 +28,7 @@ def _extract_feature_tensor(output) -> torch.Tensor:
 
 
 class DualTextEncoder:
-    """Frozen non-OpenAI dual text conditioning: Flan-T5-Large (sequence) + SigLIP-2 (pooled)."""
+    """Frozen dual text conditioning: Flan-T5-Large (sequence) + SigLIP-2 (pooled)."""
 
     def __init__(
         self,

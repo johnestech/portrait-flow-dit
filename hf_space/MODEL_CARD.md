@@ -9,14 +9,13 @@ tags:
   - repa
   - portraits
   - text-to-image
-  - non-openai
 datasets:
   - Ryan-sjtu/ffhq512-caption
 ---
 
 # PortraitFlow-DiT (162M)
 
-A custom from-scratch PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) trained for photorealistic 512x512 human portrait generation on a single Google Colab Pro A100-40GB with **zero OpenAI dependencies**.
+A custom from-scratch PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) trained for photorealistic 512x512 human portrait generation on a single Google Colab Pro A100-40GB.
 
 ## Architecture & Pretrained Stack
 

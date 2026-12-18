@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "portrait-flow-dit"
 version = "0.1.0"
-description = "From-scratch PyTorch DiT-B/2 portrait generator trained with Rectified Flow, REPA (DINOv2), 16-ch FLUX VAE, and dual non-OpenAI text encoders."
+description = "From-scratch PyTorch DiT-B/2 portrait generator trained with Rectified Flow, REPA (DINOv2), 16-ch FLUX VAE, and dual Flan-T5-Large + SigLIP-2 text encoders."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [

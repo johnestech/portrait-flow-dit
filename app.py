@@ -412,7 +412,7 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
         gr.Markdown(
             "Custom 162M-parameter PyTorch Diffusion Transformer (`DiT-B/2`) trained from scratch "
             "on 110k hybrid portraits (Real FFHQ + curated FLUX.1 SFHQ-T2I) using **Rectified Flow**, "
-            "**DINOv2 REPA**, **16-channel FLUX.1 VAE**, and **zero OpenAI dependencies** "
+            "**DINOv2 REPA**, **16-channel FLUX.1 VAE**, and dual text encoders "
             "(`Flan-T5-Large` + `SigLIP-2`). Type any portrait description below or tap an example to run immediately."
         )
 

@@ -1,6 +1,7 @@
 # PortraitFlow-DiT
 
-A from-scratch PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) for photorealistic text-to-image portrait synthesis, trained on a single Google Colab Pro A100-40GB using **Rectified Flow**, **REPA (DINOv2 representation alignment)**, **progressive `256px -> 512px` 16-channel `FLUX.1-vae` latents**, and **zero OpenAI dependencies**.
+A PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) from scratch for photorealistic text-to-image portrait synthesis.
+Trained on a single A100-40GB using **Rectified Flow**, **REPA (DINOv2 representation alignment)**, and **progressive `256px -> 512px` 16-channel `FLUX.1-vae` latents**.
 
 For a full technical walkthrough of the architecture, math, and differences from standard U-Net DDPM pipelines, see [LEARN.md](LEARN.md).
 
@@ -24,7 +25,7 @@ z_t = (1-t)z_0 + t*eps ──> 2x2 Patchify ──> 12x DiTBlock (2D RoPE, QK-No
 | **Training Objective** | Rectified Flow (`src/flow.py`) | Velocity prediction $v = \epsilon - z_0$, SD3 logit-normal sampling, Stage 2 shift $s = 2.0$ |
 | **Alignment Acceleration** | REPA + HASTE (`src/repa.py`) | Block-4 cosine alignment to `int8`-cached `facebook/dinov2-base` patches, annealed in final 15% of Stage 1 |
 | **Latent Autoencoder** | `diffusers/FLUX.1-vae` (ungated) | 16-channel `f8`, exact normalization `(z - 0.1159) * 0.3611` |
-| **Text Conditioning** | `google/flan-t5-large` + `google/siglip2-base-patch16-256` | Ungated, non-OpenAI, bidirectional 128-token Cross-Attention + visually grounded pooled AdaLN |
+| **Text Conditioning** | `google/flan-t5-large` + `google/siglip2-base-patch16-256` | Ungated, bidirectional 128-token Cross-Attention + visually grounded pooled AdaLN |
 | **Training Corpus** | Hybrid Real + Synthetic (110k train, 4k val) | 68k real `Ryan-sjtu/ffhq512-caption` + 42k pure FLUX.1 curated SFHQ-T2I (`DALLE3` & `SDXL` excluded; 2k held-out val each) |
 | **Inference Guidance** | APG & CFG + Heun/Euler ODE (`src/sampler.py`) | Orthogonal gradient projection prevents high-scale oversaturation; supports SLERP prompt morphing |
 
