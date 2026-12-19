@@ -20,13 +20,12 @@ from src.sampler import sample_flow_ode, slerp
 from src.vae import FluxVAEWrapper
 
 try:
-    import spaces  # Provided automatically on Hugging Face ZeroGPU Spaces.
+    import spaces
 except ImportError:
     spaces = None
 
 
 def _gpu_task(duration: int):
-    """Apply @spaces.GPU(duration=...) on ZeroGPU Spaces, or act as a no-op elsewhere."""
     if spaces is not None:
         return spaces.GPU(duration=duration)
 
@@ -411,9 +410,7 @@ def build_demo(engine: PortraitStudioEngine) -> gr.Blocks:
         gr.Markdown("# PortraitFlow-DiT")
         gr.Markdown(
             "Custom 162M-parameter PyTorch Diffusion Transformer (`DiT-B/2`) trained from scratch "
-            "on 110k hybrid portraits (Real FFHQ + curated FLUX.1 SFHQ-T2I) using **Rectified Flow**, "
-            "**DINOv2 REPA**, **16-channel FLUX.1 VAE**, and dual text encoders "
-            "(`Flan-T5-Large` + `SigLIP-2`). Type any portrait description below or tap an example to run immediately."
+            "Type any portrait description below or tap an example to run immediately."
         )
 
         with gr.Tabs():

@@ -11,11 +11,12 @@ tags:
   - text-to-image
 datasets:
   - Ryan-sjtu/ffhq512-caption
+  - SFHQ-T2I
 ---
 
 # PortraitFlow-DiT (162M)
 
-A custom from-scratch PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) trained for photorealistic 512x512 human portrait generation on a single Google Colab Pro A100-40GB.
+A custom PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) from scratch trained for photorealistic 512x512 human portrait generation.
 
 ## Architecture & Pretrained Stack
 
@@ -23,7 +24,7 @@ A custom from-scratch PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters
 - **Objective**: Rectified Flow velocity prediction ($v = \epsilon - z_0$) with logit-normal timestep sampling + Stage 1 Layer-4 DINOv2 REPA (HASTE-annealed in final 15%)
 - **VAE**: `diffusers/FLUX.1-vae` (16-channel `f8`, `shift=0.1159`, `scale=0.3611`)
 - **Text Conditioning**: `google/flan-t5-large` (encoder-only, 128 tokens) + `google/siglip2-base-patch16-256` (pooled L2-normalized)
-- **Training Data**: 110,000 hybrid portraits — 68,000 real `Ryan-sjtu/ffhq512-caption` + 42,000 pure FLUX.1 curated SFHQ-T2I (`DALLE3` and `SDXL` excluded)
+- **Training Data**: 110,000 hybrid portraits; 68,000 real faces from `Ryan-sjtu/ffhq512-caption` + 42,000 pure FLUX.1 curated from SFHQ[Syntentic Faces High Quality] -T2I (`DALLE3` and SDXL excluded)
 
 ## Benchmarks (4,000 Held-Out Portraits, 28-Step Heun ODE, APG w=5.0)
 
@@ -42,10 +43,3 @@ A custom from-scratch PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters
 | **Rectified Flow + REPA (DINOv2 L4)** | **1981.5** | **1189.3** | **900.6** | **789.8** | **726.2** | **0.1468** |
 
 REPA reaches `FD-DINOv2 = 900.6` by Epoch 9, beating pure Rectified Flow at Epoch 15 (`902.6`) for a **>1.67x** convergence speedup.
-
-## Files Included
-
-- `best_ema.pt`: Stage 2 512px EMA weights (`bfloat16`, ~325 MB)
-- `stage1_best_ema.pt`: Stage 1 256px EMA weights (if uploaded)
-- `benchmark_results.json`: Full structured benchmark & ablation logs
-- `repa_ablation_curve.png` & `stage1_to_stage2_progress.png`: Evaluation charts

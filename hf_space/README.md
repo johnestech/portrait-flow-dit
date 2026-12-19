@@ -1,6 +1,5 @@
 ---
 title: PortraitFlow-DiT
-emoji: 🎞️
 colorFrom: blue
 colorTo: slate
 sdk: gradio
@@ -10,7 +9,7 @@ app_file: app.py
 suggested_hardware: zero-a10g
 pinned: false
 license: mit
-short_description: From-scratch 162M Rectified Flow + REPA portrait DiT
+short_description: 162M Rectified Flow + REPA portrait DiT trained from scratch
 ---
 
 # PortraitFlow-DiT Studio
