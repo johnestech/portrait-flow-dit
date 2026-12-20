@@ -61,15 +61,17 @@ portrait_flow_dit/
 ```bash
 pip install -e .
 
-# 1. Cache latents & DINOv2 features (requires Kaggle credentials for SFHQ-T2I)
+# Cache latents & DINOv2 features (requires Kaggle credentials for SFHQ-T2I)
 python -m src.cache --config configs/dit_b2_stage1_256.yaml --stages 1 2
 
-# 2. Train Stage 1 (256px) and Stage 2 (512px)
-# Default batch sizes target a 40GB GPU; lower batch_size & raise grad_accum_steps on 16-24GB GPUs
+# Train Stage 1 (256px) and Stage 2 (512px)
+# Default batch sizes target a 40GB GPU
+# Use lower batch_size & raise grad_accum_steps on 16-24GB GPUs
 python -m src.train --config configs/dit_b2_stage1_256.yaml
 python -m src.train --config configs/dit_b2_stage2_512.yaml
 
-# 3. Run the Gradio app (uses best_ema.pt)
+
+# Run the Gradio app
 python app.py --ckpt ./work/checkpoints/dit_b2_stage2_512/best_ema.pt
 ```
 
@@ -83,6 +85,7 @@ Evaluated on 4,000 held-out portraits (2,000 `val_ffhq` + 2,000 `val_sfhq`) usin
 | Stage 1 EMA (70 ep) | 256px | `val_sfhq` | 2,000 | 28.95 | 206.36 | 0.154 |
 | **Stage 2 EMA (+18 ep)** | **512px** | **`val_ffhq`** | **2,000** | **19.00** | **204.53** | **0.143** |
 | **Stage 2 EMA (+18 ep)** | **512px** | **`val_sfhq`** | **2,000** | **19.43** | **142.88** | **0.152** |
+
 
 ![Stage 1 to Stage 2 Benchmark](assets/stage1_to_stage2_progress.png)
 

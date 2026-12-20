@@ -33,6 +33,9 @@ DEFAULT_STEPS = 28
 DEFAULT_GUIDANCE_SCALE = 5.0
 DEFAULT_NUM_IMAGES = 4
 
+DEFAULT_HF_REPO = "johnestech/portrait-flow-dit"
+DEFAULT_HF_FILENAME = "best_ema.pt"
+
 DEFAULT_CKPT_CANDIDATES = (
     "./work/checkpoints/dit_b2_stage2_512/best_ema.pt",
     "./checkpoints/best_ema.pt",
@@ -69,17 +72,11 @@ def resolve_checkpoint_path(
         if Path(candidate).exists():
             return Path(candidate)
 
-    repo_id = hf_repo_id or os.environ.get("HF_MODEL_REPO")
+    repo_id = hf_repo_id or os.environ.get("HF_MODEL_REPO") or DEFAULT_HF_REPO
     filename = os.environ.get("HF_MODEL_FILENAME", hf_filename)
-    if repo_id:
-        from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download
 
-        return Path(hf_hub_download(repo_id=repo_id, filename=filename))
-
-    raise FileNotFoundError(
-        "No checkpoint found. Pass --ckpt path/to/best_ema.pt, "
-        "set PORTRAIT_FLOW_CKPT, or set HF_MODEL_REPO=<user>/<repo>."
-    )
+    return Path(hf_hub_download(repo_id=repo_id, filename=filename))
 
 
 def _tensor_to_uint8_rgb(tensor: torch.Tensor) -> np.ndarray:
@@ -333,7 +330,7 @@ def build_demo(engine: PortraitEngine) -> gr.Blocks:
 
     with gr.Blocks(title="PortraitFlow-DiT") as demo:
         gr.Markdown("# PortraitFlow-DiT")
-        gr.Markdown("Text-to-image portrait generator (512x512). Type a description or tap an example below.")
+        gr.Markdown("Text-to-image portrait generator (512x512). Type a description or tap an example below to generate image.")
 
         with gr.Tabs():
             with gr.Tab("Generate"):
