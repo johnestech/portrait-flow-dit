@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import spaces
 import argparse
 import os
 from pathlib import Path
@@ -18,11 +19,6 @@ from src.encoders import DualTextEncoder
 from src.eval import load_ema_model
 from src.sampler import sample_flow_ode, slerp
 from src.vae import FluxVAEWrapper
-
-try:
-    import spaces
-except ImportError:
-    spaces = None
 
 
 RESOLUTION = 512
