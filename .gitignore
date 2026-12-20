@@ -12,8 +12,15 @@ build/
 *.safetensors
 *.ckpt
 *.mp4
+work/
 cache/
 checkpoints/
 eval_grids/
 eval_outputs/
 .DS_Store
+
+# Local-only files (excluded from GitHub)
+LEARN.md
+hf_space/
+scripts/
+tests/

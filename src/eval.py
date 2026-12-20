@@ -278,8 +278,8 @@ def evaluate_image_dir(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate PortraitFlow-DiT using FID, FD-DINOv2, and SigLIP-2")
     parser.add_argument("--ckpt", type=str, default=None)
-    parser.add_argument("--val-stats-dir", type=str, default="/content/drive/MyDrive/portrait_flow_dit/val_stats")
-    parser.add_argument("--output-dir", type=str, default="/content/drive/MyDrive/portrait_flow_dit/eval_outputs")
+    parser.add_argument("--val-stats-dir", type=str, default="./work/val_stats")
+    parser.add_argument("--output-dir", type=str, default="./work/eval_outputs")
     parser.add_argument("--resolution", type=int, default=None)
     parser.add_argument("--num-per-split", type=int, default=2000)
     parser.add_argument("--steps", type=int, default=28)

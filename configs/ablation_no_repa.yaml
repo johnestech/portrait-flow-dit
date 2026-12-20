@@ -25,9 +25,9 @@ repa:
   anneal_start_frac: 0.85
 
 data:
-  drive_root: /content/drive/MyDrive/portrait_flow_dit
-  local_cache_dir: /content/cache/shards
-  stage_shards_to_local: true
+  drive_root: ./work
+  local_cache_dir: ./work/cache/shards
+  stage_shards_to_local: false
   shard_size: 2048
   cfg_drop_prob: 0.10
   num_workers: 4

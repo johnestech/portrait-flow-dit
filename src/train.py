@@ -38,7 +38,7 @@ FIXED_VAL_PROMPTS = [
     "Close-up portrait of a young woman with wavy auburn hair and green eyes, warm golden hour sunlight, shallow depth of field.",
     "Candid photograph of a middle-aged Black man with short locs and rectangular glasses smiling softly outdoors in natural daylight.",
     "Studio headshot of an elderly East Asian woman with silver hair in a bun, gentle expression, soft diffused key light.",
-    "Portrait of a South Asian man in his thirties with a neatly trimmed beard wearing a navy collared shirt, crisp natural window light.",
+    "Portrait of a South Asian man in his thirties with a neatly trimmed beard wearing a navy collared shirt, natural window light.",
     "Close-up portrait of a young Latina woman with curly dark hair and small gold hoop earrings, warm indoor lighting, blurred cafe background.",
     "Editorial portrait of a bearded Nordic man with blue eyes and weathered skin, dramatic directional side lighting against a dark backdrop.",
     "Natural daylight portrait of a smiling teenage boy with freckles and messy brown hair wearing a gray hoodie in a park.",

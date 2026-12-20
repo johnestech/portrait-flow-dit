@@ -40,9 +40,9 @@ class RepaConfig:
 
 @dataclass
 class DataConfig:
-    drive_root: str = "/content/drive/MyDrive/portrait_flow_dit"
-    local_cache_dir: str = "/content/cache/shards"
-    stage_shards_to_local: bool = True
+    drive_root: str = "./work"
+    local_cache_dir: str = "./work/cache/shards"
+    stage_shards_to_local: bool = False
     shard_size: int = 2048
     ffhq_repo: str = "Ryan-sjtu/ffhq512-caption"
     ffhq_recaption_repo: str = "AbstractPhil/ffhq-recaptioned"

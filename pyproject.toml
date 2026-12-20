@@ -33,10 +33,3 @@ dev = ["pytest>=8.0.0"]
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["src*"]
-
-[tool.pytest.ini_options]
-pythonpath = ["."]
-testpaths = ["tests"]
-markers = [
-    "gpu: integration tests requiring a CUDA GPU and Hugging Face model downloads",
-]

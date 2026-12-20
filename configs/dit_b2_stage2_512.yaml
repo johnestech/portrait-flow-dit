@@ -25,9 +25,9 @@ repa:
   anneal_start_frac: 0.85
 
 data:
-  drive_root: /content/drive/MyDrive/portrait_flow_dit
-  local_cache_dir: /content/cache/shards
-  stage_shards_to_local: true
+  drive_root: ./work
+  local_cache_dir: ./work/cache/shards
+  stage_shards_to_local: false
   shard_size: 2048
   cfg_drop_prob: 0.10
   num_workers: 4
@@ -57,4 +57,4 @@ train:
   eval_num_samples: 256
   ablation_eval_epochs: []
   ablation_eval_samples: 0
-  init_from_ema_path: /content/drive/MyDrive/portrait_flow_dit/checkpoints/dit_b2_stage1_256/stage1_ema.pt
+  init_from_ema_path: ./work/checkpoints/dit_b2_stage1_256/stage1_ema.pt

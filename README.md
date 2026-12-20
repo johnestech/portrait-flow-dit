@@ -1,13 +1,10 @@
 # PortraitFlow-DiT
 
-A PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) from scratch for photorealistic text-to-image portrait synthesis.
-Trained on a single A100-40GB using **Rectified Flow**, **REPA (DINOv2 representation alignment)**, and **progressive `256px -> 512px` 16-channel `FLUX.1-vae` latents**.
+A PyTorch Diffusion Transformer (`DiT-B/2`, ~162M parameters) trained from scratch for 512x512 text-to-image portrait generation using Rectified Flow, REPA (DINOv2 representation alignment), and progressive `256px -> 512px` training over 16-channel `FLUX.1-vae` latents.
 
-For a full technical walkthrough of the architecture, math, and differences from standard U-Net DDPM pipelines, see [LEARN.md](LEARN.md).
+## Architecture
 
-## Architecture Overview
-
-```
+```text
 Prompt ──┬─> Flan-T5-Large (128 tok, frozen) ──> CaptionProjector ──> Cross-Attention (12 blocks)
          └─> SigLIP-2 Base (pooled, frozen)  ──> PooledMLP ──┐
                                                              +──> AdaLN-Zero (12 blocks)
@@ -21,77 +18,87 @@ z_t = (1-t)z_0 + t*eps ──> 2x2 Patchify ──> 12x DiTBlock (2D RoPE, QK-No
 
 | Component | Choice | Details |
 | :--- | :--- | :--- |
-| **Generative Backbone** | Custom `PortraitDiT` (`src/dit.py`) | 12 blocks, `dim=768`, 12 heads, SwiGLU (`2048`), AdaLN-Zero, QK-RMSNorm, 2D axial RoPE |
-| **Training Objective** | Rectified Flow (`src/flow.py`) | Velocity prediction $v = \epsilon - z_0$, SD3 logit-normal sampling, Stage 2 shift $s = 2.0$ |
-| **Alignment Acceleration** | REPA + HASTE (`src/repa.py`) | Block-4 cosine alignment to `int8`-cached `facebook/dinov2-base` patches, annealed in final 15% of Stage 1 |
-| **Latent Autoencoder** | `diffusers/FLUX.1-vae` (ungated) | 16-channel `f8`, exact normalization `(z - 0.1159) * 0.3611` |
-| **Text Conditioning** | `google/flan-t5-large` + `google/siglip2-base-patch16-256` | Ungated, bidirectional 128-token Cross-Attention + visually grounded pooled AdaLN |
-| **Training Dataset** | Hybrid Real + Synthetic (110k train, 4k val) | 68k real `Ryan-sjtu/ffhq512-caption` + 42k pure FLUX.1 curated SFHQ-T2I (`DALLE3` & `SDXL` excluded; 2k held-out val each) |
-| **Inference Guidance** | APG & CFG + Heun/Euler ODE (`src/sampler.py`) | Orthogonal gradient projection prevents high-scale oversaturation; supports SLERP prompt morphing |
+| **Backbone** | `PortraitDiT` (`src/dit.py`) | 12 blocks, `dim=768`, 12 heads, SwiGLU (`2048`), AdaLN-Zero, QK-RMSNorm, 2D axial RoPE |
+| **Objective** | Rectified Flow (`src/flow.py`) | Velocity prediction $v = \epsilon - z_0$, logit-normal timestep sampling, Stage 2 shift $s = 2.0$ |
+| **Alignment** | REPA + HASTE (`src/repa.py`) | Block-4 cosine alignment to `int8`-cached `facebook/dinov2-base` patches, annealed in final 15% of Stage 1 |
+| **VAE** | `diffusers/FLUX.1-vae` | 16-channel `f8`, normalization `(z - 0.1159) * 0.3611` |
+| **Text Encoders** | `google/flan-t5-large` + `google/siglip2-base-patch16-256` | Bidirectional 128-token Cross-Attention + pooled AdaLN conditioning |
+| **Dataset** | FFHQ + SFHQ-T2I (110k train, 4k val) | 68k `Ryan-sjtu/ffhq512-caption` + 42k FLUX.1 SFHQ-T2I (`DALLE3` & `SDXL` excluded; 2k val each) |
+| **Sampling** | Heun ODE + APG (`src/sampler.py`) | 2nd-order Heun solver with Adaptive Projected Guidance and SLERP prompt morphing |
 
-## Repository Structure
+## Structure
 
 ```text
 portrait_flow_dit/
 ├── configs/
-│   ├── dit_b2_stage1_256.yaml       # Stage 1 (256px) + REPA config
-│   ├── dit_b2_stage2_512.yaml       # Stage 2 (512px) 2D RoPE progressive fine-tune
-│   └── ablation_no_repa.yaml        # Matched 15-epoch Flow-only baseline
+│   ├── dit_b2_stage1_256.yaml       # Stage 1 (256px) + REPA
+│   ├── dit_b2_stage2_512.yaml       # Stage 2 (512px) progressive fine-tune
+│   └── ablation_no_repa.yaml        # 15-epoch Flow-only baseline
 ├── src/
-│   ├── config.py                    # Typed dataclass config loader + CLI overrides
-│   ├── rope.py                      # 2D axial RoPE with progressive coordinate scaling
-│   ├── dit.py                       # From-scratch PortraitDiT backbone
-│   ├── flow.py                      # Rectified Flow interpolation & logit-normal sampling
-│   ├── repa.py                      # REPA projector, int8 DINOv2 quantization, HASTE schedule
-│   ├── ema.py                       # Float32 warmup EMA with safe eval swap
-│   ├── sampler.py                   # Euler/Heun ODE solvers, CFG, APG, trajectory & SLERP
+│   ├── config.py                    # YAML config loader
+│   ├── rope.py                      # 2D axial RoPE with coordinate scaling
+│   ├── dit.py                       # PortraitDiT model
+│   ├── flow.py                      # Rectified Flow utilities
+│   ├── repa.py                      # REPA projector, int8 DINOv2 quantization, annealing
+│   ├── ema.py                       # Exponential Moving Average weights
+│   ├── sampler.py                   # ODE solvers, CFG/APG guidance, SLERP
 │   ├── vae.py                       # FLUX.1 16-channel VAE wrapper
-│   ├── encoders.py                  # Dual Flan-T5-Large + SigLIP-2 text encoders
-│   ├── metrics.py                   # Float64 Fréchet distance via symmetric eigendecomposition
-│   ├── cache.py                     # Idempotent hybrid dataset caching & val_stats builder
-│   ├── dataset.py                   # Shard-buffered PyTorch IterableDataset
-│   ├── train.py                     # Atomic auto-resuming trainer + inline eval + grids
-│   └── eval.py                      # FID, FD-DINOv2, SigLIP-2 & score-only legacy baseline eval
+│   ├── encoders.py                  # Flan-T5-Large + SigLIP-2 wrapper
+│   ├── metrics.py                   # Fréchet distance
+│   ├── cache.py                     # Dataset caching & val_stats builder
+│   ├── dataset.py                   # Sharded PyTorch dataset
+│   ├── train.py                     # Training loop with resume & inline eval
+│   └── eval.py                      # FID, FD-DINOv2, and SigLIP-2 evaluation
 ├── notebooks/
-│   ├── 01_prepare_cache.ipynb       # Mount Drive, run GPU tests, cache latents + DINOv2 once
-│   ├── 02_train_and_ablate.ipynb    # Auto-resuming Stage 1 -> Stage 2 + 15-epoch REPA ablation
-│   └── 03_evaluate_and_demo.ipynb   # Full 4,000-image benchmark, evolution video, Gradio launch
-├── app.py                           # Gradio Studio (APG/CFG, Heun/Euler, trajectory, SLERP morphing)
-└── LEARN.md                         # Deep-dive technical companion
+│   ├── 01_prepare_cache.ipynb       # Build latent + DINOv2 shard cache
+│   ├── 02_train_and_ablate.ipynb    # Stage 1 -> Stage 2 training & ablation
+│   └── 03_evaluate_and_demo.ipynb   # Evaluation, inline generation, Gradio launch
+└── app.py                           # Gradio web interface (512px)
 ```
 
+## Quickstart
+
+```bash
+pip install -e .
+
+# 1. Cache latents & DINOv2 features (requires Kaggle credentials for SFHQ-T2I)
+python -m src.cache --config configs/dit_b2_stage1_256.yaml --stages 1 2
+
+# 2. Train Stage 1 (256px) and Stage 2 (512px)
+# Default batch sizes target a 40GB GPU; lower batch_size & raise grad_accum_steps on 16-24GB GPUs
+python -m src.train --config configs/dit_b2_stage1_256.yaml
+python -m src.train --config configs/dit_b2_stage2_512.yaml
+
+# 3. Run the Gradio app (uses best_ema.pt)
+python app.py --ckpt ./work/checkpoints/dit_b2_stage2_512/best_ema.pt
+```
 
 ## Benchmarks
 
-Measured on a single **NVIDIA A100-SXM4-40GB** across all 4,000 held-out portraits (2,000 real `val_ffhq` + 2,000 curated FLUX.1 `val_sfhq`) using the 2nd-order **Heun ODE solver** (28 steps) and **APG** (`w=5.0`, `eta=0.0`). Raw numbers are recorded in [assets/benchmark_results.json](assets/benchmark_results.json).
+Evaluated on 4,000 held-out portraits (2,000 `val_ffhq` + 2,000 `val_sfhq`) using 28-step Heun ODE and APG (`w=5.0`, `eta=0.0`). Raw numbers are in [assets/benchmark_results.json](assets/benchmark_results.json).
 
-| Model | Resolution | Split | Samples | FID (Inception-v3) $\downarrow$ | FD-DINOv2 $\downarrow$ | SigLIP-2 Alignment $\uparrow$ |
+| Model | Resolution | Split | Samples | FID $\downarrow$ | FD-DINOv2 $\downarrow$ | SigLIP-2 $\uparrow$ |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| PortraitFlow-DiT (Stage 1 EMA, 70 ep) | 256px | `val_ffhq` | 2,000 | 27.56 | 253.48 | 0.146 |
-| PortraitFlow-DiT (Stage 1 EMA, 70 ep) | 256px | `val_sfhq` | 2,000 | 28.95 | 206.36 | 0.154 |
-| **PortraitFlow-DiT (Stage 2 EMA, +18 ep)** | **512px** | **`val_ffhq`** | **2,000** | **19.00** | **204.53** | **0.143** |
-| **PortraitFlow-DiT (Stage 2 EMA, +18 ep)** | **512px** | **`val_sfhq`** | **2,000** | **19.43** | **142.88** | **0.152** |
+| Stage 1 EMA (70 ep) | 256px | `val_ffhq` | 2,000 | 27.56 | 253.48 | 0.146 |
+| Stage 1 EMA (70 ep) | 256px | `val_sfhq` | 2,000 | 28.95 | 206.36 | 0.154 |
+| **Stage 2 EMA (+18 ep)** | **512px** | **`val_ffhq`** | **2,000** | **19.00** | **204.53** | **0.143** |
+| **Stage 2 EMA (+18 ep)** | **512px** | **`val_sfhq`** | **2,000** | **19.43** | **142.88** | **0.152** |
 
-![Stage 1 to Stage 2 4,000-Image Benchmark Gain](assets/stage1_to_stage2_progress.png)
+![Stage 1 to Stage 2 Benchmark](assets/stage1_to_stage2_progress.png)
 
-Progressive `256px -> 512px` fine-tuning with scaled 2D axial RoPE coordinates and SD3 resolution shift ($s=2.0$) cut FID by **31.1%** on real FFHQ (`27.56 -> 19.00`) and **32.9%** on SFHQ-T2I (`28.95 -> 19.43`), while dropping FD-DINOv2 by **19.3%** (FFHQ) and **30.8%** (SFHQ).
+### Flow vs. Flow + REPA Ablation (15 Epochs, 256px)
 
-### Controlled Flow vs. Flow + REPA Ablation (15 Epochs, 256px)
+Both runs trained from scratch with identical seed (`42`), data order, and batch size (`128`), evaluated on 500 held-out portraits at epochs 3, 6, 9, 12, and 15:
 
-Both runs trained from scratch with identical seed (`42`), data order, DiT-B/2 weights, and batch size (`128`), evaluated inline on 500 held-out portraits (`250 val_ffhq` + `250 val_sfhq`) at epochs 3, 6, 9, 12, and 15:
-
-| Run | Metric | Ep 3 (2.6k) | Ep 6 (5.2k) | Ep 9 (7.7k) | Ep 12 (10.3k) | Ep 15 (12.9k) |
+| Run | Metric | Ep 3 | Ep 6 | Ep 9 | Ep 12 | Ep 15 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| Rectified Flow only (`--no-repa`) | FD-DINOv2 $\downarrow$ | 2571.3 | 1549.2 | 1138.2 | 964.4 | 902.6 |
-| **Rectified Flow + REPA (DINOv2 L4)** | **FD-DINOv2 $\downarrow$** | **1981.5** | **1189.3** | **900.6** | **789.8** | **726.2** |
-| Rectified Flow only (`--no-repa`) | SigLIP-2 $\uparrow$ | 0.0793 | 0.1132 | 0.1272 | 0.1364 | 0.1405 |
-| **Rectified Flow + REPA (DINOv2 L4)** | **SigLIP-2 $\uparrow$** | **0.1060** | **0.1286** | **0.1379** | **0.1444** | **0.1468** |
+| Flow only (`--no-repa`) | FD-DINOv2 $\downarrow$ | 2571.3 | 1549.2 | 1138.2 | 964.4 | 902.6 |
+| **Flow + REPA (DINOv2 L4)** | **FD-DINOv2 $\downarrow$** | **1981.5** | **1189.3** | **900.6** | **789.8** | **726.2** |
+| Flow only (`--no-repa`) | SigLIP-2 $\uparrow$ | 0.0793 | 0.1132 | 0.1272 | 0.1364 | 0.1405 |
+| **Flow + REPA (DINOv2 L4)** | **SigLIP-2 $\uparrow$** | **0.1060** | **0.1286** | **0.1379** | **0.1444** | **0.1468** |
 
-![Controlled REPA Ablation Convergence Curve](assets/repa_ablation_curve.png)
-
-REPA reached `FD-DINOv2 = 900.6` by Epoch 9, beating pure Rectified Flow at Epoch 15 (`902.6`, a **>1.67x** convergence speedup) and maintaining a **18–23%** perceptual quality advantage plus stronger prompt adherence at every checkpoint—even while lowering `val_flow_mse` (`0.5368` vs `0.5433` at Ep 15).
-
+![REPA Ablation Curve](assets/repa_ablation_curve.png)
 
 ## License
 
-Code is released under the MIT License. Pretrained components (`diffusers/FLUX.1-vae`, `google/flan-t5-large`, `google/siglip2-base-patch16-256`, `facebook/dinov2-base`) and datasets (`Ryan-sjtu/ffhq512-caption`, `SFHQ-T2I`) remain under their respective licenses.
+Code is released under the MIT License. Pretrained weights (`diffusers/FLUX.1-vae`, `google/flan-t5-large`, `google/siglip2-base-patch16-256`, `facebook/dinov2-base`) and datasets (`Ryan-sjtu/ffhq512-caption`, `SFHQ-T2I`) remain under their respective licenses.
