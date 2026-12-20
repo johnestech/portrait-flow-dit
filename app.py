@@ -151,11 +151,13 @@ class PortraitEngine:
         self.vae.device = target_dev
         self.vae.dtype = target_dtype
 
-        self.text_encoder.t5_model.to(device=target_dev, dtype=target_dtype)
+        self.text_encoder.t5_encoder.to(device=target_dev, dtype=target_dtype)
         self.text_encoder.siglip_model.to(device=target_dev, dtype=target_dtype)
         self.text_encoder.device = target_dev
         self.text_encoder.dtype = target_dtype
-        self.text_encoder._uncond_cache = None
+        self.text_encoder._uncond_t5 = self.text_encoder._uncond_t5.to(device=target_dev, dtype=target_dtype)
+        self.text_encoder._uncond_mask = self.text_encoder._uncond_mask.to(device=target_dev)
+        self.text_encoder._uncond_siglip = self.text_encoder._uncond_siglip.to(device=target_dev, dtype=target_dtype)
 
     @torch.no_grad()
     def generate(

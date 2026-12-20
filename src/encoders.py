@@ -47,12 +47,12 @@ class DualTextEncoder:
         self.siglip_max_length = int(siglip_max_length)
 
         self.t5_tokenizer = AutoTokenizer.from_pretrained(t5_repo)
-        self.t5_encoder = T5EncoderModel.from_pretrained(t5_repo, torch_dtype=dtype).to(self.device)
+        self.t5_encoder = T5EncoderModel.from_pretrained(t5_repo, dtype=dtype).to(self.device)
         self.t5_encoder.requires_grad_(False)
         self.t5_encoder.eval()
 
         self.siglip_tokenizer = AutoTokenizer.from_pretrained(siglip_repo)
-        self.siglip_model = AutoModel.from_pretrained(siglip_repo, torch_dtype=dtype).to(self.device)
+        self.siglip_model = AutoModel.from_pretrained(siglip_repo, dtype=dtype).to(self.device)
         self.siglip_model.requires_grad_(False)
         self.siglip_model.eval()
 

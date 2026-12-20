@@ -139,7 +139,7 @@ def _load_inception_extractor(device: torch.device):
 def _load_dinov2(repo_id: str, device: torch.device, dtype: torch.dtype):
     from transformers import AutoModel
 
-    model = AutoModel.from_pretrained(repo_id, torch_dtype=dtype).to(device)
+    model = AutoModel.from_pretrained(repo_id, dtype=dtype).to(device)
     model.eval()
     model.requires_grad_(False)
     return model

@@ -509,7 +509,7 @@ def run_training(cfg: ExperimentConfig, resume: bool = True) -> Path:
     vae = FluxVAEWrapper(repo_id=cfg.data.vae_repo, device=device, dtype=dtype)
     from transformers import AutoModel
 
-    dino_eval = AutoModel.from_pretrained(cfg.data.dinov2_repo, torch_dtype=dtype).to(device)
+    dino_eval = AutoModel.from_pretrained(cfg.data.dinov2_repo, dtype=dtype).to(device)
     dino_eval.requires_grad_(False)
     dino_eval.eval()
 
