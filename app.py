@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-import spaces
+# Must be imported before torch on Hugging Face ZeroGPU Spaces
+try:
+    import spaces
+except ImportError:
+    spaces = None
+
 import argparse
 import os
 from pathlib import Path
@@ -52,7 +57,7 @@ def _gpu_task(duration: int):
 def resolve_checkpoint_path(
     explicit_path: str | None = None,
     hf_repo_id: str | None = None,
-    hf_filename: str = "best_ema.pt",
+    hf_filename: str = DEFAULT_HF_FILENAME,
 ) -> Path:
     if explicit_path:
         p = Path(explicit_path)
@@ -108,52 +113,32 @@ def _write_mp4(frames: list[np.ndarray], fps: int = 8) -> str:
     return raw.name
 
 
-def _is_zerogpu_env() -> bool:
-    return bool(spaces is not None or os.environ.get("SPACES_ZERO_GPU") == "1")
-
-
 class PortraitEngine:
-    def __init__(self, ckpt_path: str | Path, lazy_cuda: bool | None = None) -> None:
-        self.lazy_cuda = _is_zerogpu_env() if lazy_cuda is None else bool(lazy_cuda)
-        if self.lazy_cuda:
-            self.device = torch.device("cpu")
-            self.dtype = torch.bfloat16
-        else:
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-            self.dtype = (
-                torch.bfloat16
-                if (self.device.type == "cuda" and torch.cuda.is_bf16_supported())
-                else torch.float32
-            )
+    """Lazy-loading inference engine (ZeroGPU-safe: no CUDA or PyTorch ops at startup)."""
 
-        self.model: PortraitDiT
-        self.model, self.meta = load_ema_model(ckpt_path, device=self.device, dtype=self.dtype)
-        self.vae = FluxVAEWrapper(device=self.device, dtype=self.dtype)
-        self.text_encoder = DualTextEncoder(device=self.device, dtype=self.dtype)
+    def __init__(self, ckpt_path: str | Path) -> None:
+        self.ckpt_path = Path(ckpt_path)
+        self.device: torch.device | None = None
+        self.dtype: torch.dtype | None = None
+        self.model: PortraitDiT | None = None
+        self.meta: dict = {}
+        self.vae: FluxVAEWrapper | None = None
+        self.text_encoder: DualTextEncoder | None = None
 
-    def _ensure_device(self) -> None:
-        if not torch.cuda.is_available():
+    def _ensure_loaded(self) -> None:
+        if self.model is not None:
             return
-        target_dev = torch.device("cuda")
-        target_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float32
-        if self.device == target_dev and self.dtype == target_dtype:
-            return
-
-        self.device = target_dev
-        self.dtype = target_dtype
-
-        self.model.to(device=target_dev, dtype=target_dtype)
-        self.vae.vae.to(device=target_dev, dtype=target_dtype)
-        self.vae.device = target_dev
-        self.vae.dtype = target_dtype
-
-        self.text_encoder.t5_encoder.to(device=target_dev, dtype=target_dtype)
-        self.text_encoder.siglip_model.to(device=target_dev, dtype=target_dtype)
-        self.text_encoder.device = target_dev
-        self.text_encoder.dtype = target_dtype
-        self.text_encoder._uncond_t5 = self.text_encoder._uncond_t5.to(device=target_dev, dtype=target_dtype)
-        self.text_encoder._uncond_mask = self.text_encoder._uncond_mask.to(device=target_dev)
-        self.text_encoder._uncond_siglip = self.text_encoder._uncond_siglip.to(device=target_dev, dtype=target_dtype)
+        dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        dtype = (
+            torch.bfloat16
+            if (dev.type == "cuda" and torch.cuda.is_bf16_supported())
+            else torch.float32
+        )
+        self.device = dev
+        self.dtype = dtype
+        self.model, self.meta = load_ema_model(self.ckpt_path, device=dev, dtype=dtype)
+        self.vae = FluxVAEWrapper(device=dev, dtype=dtype)
+        self.text_encoder = DualTextEncoder(device=dev, dtype=dtype)
 
     @torch.no_grad()
     def generate(
@@ -164,7 +149,10 @@ class PortraitEngine:
         guidance_scale: float = DEFAULT_GUIDANCE_SCALE,
         seed: int = 42,
     ) -> list[Image.Image]:
-        self._ensure_device()
+        self._ensure_loaded()
+        assert self.model is not None and self.vae is not None and self.text_encoder is not None
+        assert self.device is not None and self.dtype is not None
+
         bsz = int(num_images)
         latent_hw = RESOLUTION // 8
 
@@ -212,7 +200,10 @@ class PortraitEngine:
         seed_a: int = 101,
         seed_b: int = 202,
     ) -> tuple[list[Image.Image], str]:
-        self._ensure_device()
+        self._ensure_loaded()
+        assert self.model is not None and self.vae is not None and self.text_encoder is not None
+        assert self.device is not None and self.dtype is not None
+
         n = int(num_frames)
         latent_hw = RESOLUTION // 8
 
@@ -282,53 +273,66 @@ MORPH_EXAMPLES = [
     ["a man wearing a suit", "a man wearing a hoodie"],
 ]
 
+_ENGINE: PortraitEngine | None = None
+
+
+@_gpu_task(duration=90)
+def _run_generate(prompt_text: str, num_images: int, steps: int, guidance_scale: float, seed: int):
+    assert _ENGINE is not None
+    return _ENGINE.generate(
+        prompt=prompt_text,
+        num_images=num_images,
+        steps=steps,
+        guidance_scale=guidance_scale,
+        seed=seed,
+    )
+
+
+@_gpu_task(duration=90)
+def _run_generate_example(prompt_text: str):
+    assert _ENGINE is not None
+    return _ENGINE.generate(
+        prompt=prompt_text,
+        num_images=DEFAULT_NUM_IMAGES,
+        steps=DEFAULT_STEPS,
+        guidance_scale=DEFAULT_GUIDANCE_SCALE,
+        seed=42,
+    )
+
+
+@_gpu_task(duration=120)
+def _run_morph(prompt_a: str, prompt_b: str, num_frames: int, steps: int, seed_a: int, seed_b: int):
+    assert _ENGINE is not None
+    return _ENGINE.morph(
+        prompt_a=prompt_a,
+        prompt_b=prompt_b,
+        num_frames=num_frames,
+        steps=steps,
+        seed_a=seed_a,
+        seed_b=seed_b,
+    )
+
+
+@_gpu_task(duration=120)
+def _run_morph_example(prompt_a: str, prompt_b: str):
+    assert _ENGINE is not None
+    return _ENGINE.morph(
+        prompt_a=prompt_a,
+        prompt_b=prompt_b,
+        num_frames=9,
+        steps=24,
+        seed_a=101,
+        seed_b=202,
+    )
+
 
 def build_demo(engine: PortraitEngine) -> gr.Blocks:
-    @_gpu_task(duration=90)
-    def _run_generate(prompt_text: str, num_images: int, steps: int, guidance_scale: float, seed: int):
-        return engine.generate(
-            prompt=prompt_text,
-            num_images=num_images,
-            steps=steps,
-            guidance_scale=guidance_scale,
-            seed=seed,
-        )
-
-    @_gpu_task(duration=90)
-    def _run_generate_example(prompt_text: str):
-        return engine.generate(
-            prompt=prompt_text,
-            num_images=DEFAULT_NUM_IMAGES,
-            steps=DEFAULT_STEPS,
-            guidance_scale=DEFAULT_GUIDANCE_SCALE,
-            seed=42,
-        )
-
-    @_gpu_task(duration=120)
-    def _run_morph(prompt_a: str, prompt_b: str, num_frames: int, steps: int, seed_a: int, seed_b: int):
-        return engine.morph(
-            prompt_a=prompt_a,
-            prompt_b=prompt_b,
-            num_frames=num_frames,
-            steps=steps,
-            seed_a=seed_a,
-            seed_b=seed_b,
-        )
-
-    @_gpu_task(duration=120)
-    def _run_morph_example(prompt_a: str, prompt_b: str):
-        return engine.morph(
-            prompt_a=prompt_a,
-            prompt_b=prompt_b,
-            num_frames=9,
-            steps=24,
-            seed_a=101,
-            seed_b=202,
-        )
+    global _ENGINE
+    _ENGINE = engine
 
     with gr.Blocks(title="PortraitFlow-DiT") as demo:
         gr.Markdown("# PortraitFlow-DiT")
-        gr.Markdown("Text-to-image portrait generator (512x512). Type a description or tap an example below to generate image.")
+        gr.Markdown("Text-to-image portrait generator (512x512). Type a description or tap an example below.")
 
         with gr.Tabs():
             with gr.Tab("Generate"):
@@ -416,7 +420,7 @@ def main() -> None:
     args = parser.parse_args()
 
     ckpt = resolve_checkpoint_path(args.ckpt, hf_repo_id=args.hf_repo)
-    print(f"Loading checkpoint from {ckpt}...")
+    print(f"Using checkpoint: {ckpt}")
     engine = PortraitEngine(ckpt)
     demo = build_demo(engine)
     demo.queue(default_concurrency_limit=2).launch(
